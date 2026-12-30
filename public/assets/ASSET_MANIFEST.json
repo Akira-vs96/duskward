@@ -31,8 +31,8 @@
     },
     "sprites_survivors_pack1.png": {
       "size": [
-        1024,
-        1024
+        512,
+        768
       ],
       "transparent": true,
       "grid": {
@@ -52,12 +52,17 @@
         "up",
         "left",
         "right"
+      ],
+      "cell_size": 128,
+      "feet_anchor": [
+        64,
+        122
       ]
     },
     "sprites_survivors_pack2.png": {
       "size": [
-        1024,
-        1024
+        512,
+        768
       ],
       "transparent": true,
       "grid": {
@@ -77,12 +82,17 @@
         "up",
         "left",
         "right"
+      ],
+      "cell_size": 128,
+      "feet_anchor": [
+        64,
+        122
       ]
     },
     "sprites_survivors_pack3.png": {
       "size": [
-        1024,
-        1024
+        512,
+        768
       ],
       "transparent": true,
       "grid": {
@@ -102,12 +112,17 @@
         "up",
         "left",
         "right"
+      ],
+      "cell_size": 128,
+      "feet_anchor": [
+        64,
+        122
       ]
     },
     "sprites_entities_expanded.png": {
       "size": [
-        1344,
-        756
+        768,
+        384
       ],
       "transparent": true,
       "grid": {
@@ -118,6 +133,11 @@
         "smiling_townsfolk_entities",
         "shadow_nightmare_forms",
         "infected_glitch_overlays"
+      ],
+      "cell_size": 128,
+      "feet_anchor": [
+        64,
+        122
       ]
     },
     "icons_items_pack1.png": {

@@ -4,7 +4,14 @@ import React, { useEffect, useRef } from 'react';
 import {
   BUILDING_LIST,
   FARWAY_TREE,
+  GENERATOR_POS,
   INTERACTABLES,
+  MAP_COLS,
+  MAP_ROWS,
+  RADIO_TOWER_POS,
+  TILE_GRID,
+  TILE_SIZE,
+  TileKind,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '@/game/mapTown';
@@ -29,6 +36,162 @@ const SPRITE_PACK_SRC: Record<number, string> = {
   3: '/assets/sprites_survivors_pack3.png',
 };
 
+// Map each TileKind to a [row, col] cell in tileset_town_expanded.png (10x10 grid, 1024x1024)
+const TILE_CELL: Record<TileKind, [number, number]> = {
+  grass: [0, 0],
+  grass_alt: [0, 1],
+  dirt: [0, 5],
+  road: [1, 2],
+  plaza: [1, 8],
+  wood_floor: [2, 0],
+  checker_floor: [3, 0],
+  clinic_floor: [3, 5],
+  concrete_floor: [1, 9],
+  wall_brick: [4, 0],
+  wall_stone: [4, 8],
+  window_glass: [5, 5],
+  window_boarded: [5, 4],
+  door_open: [5, 3],
+  jail_bars: [5, 8],
+  fence: [8, 8],
+  tree_pine: [8, 0],
+  tree_leaf: [8, 1],
+  farway_tree: [8, 4],
+  bunk_bed: [6, 0],
+  hospital_bed: [6, 1],
+  counter: [6, 3],
+  crate: [6, 7],
+  generator: [7, 0],
+  radio_tower: [7, 5],
+};
+
+// Crisp fallback colors used while tileset loads or underneath transparent props
+const TILE_BG_COLOR: Record<TileKind, string> = {
+  grass: '#2d3f26',
+  grass_alt: '#263720',
+  dirt: '#5b4631',
+  road: '#343a42',
+  plaza: '#5b5d5e',
+  wood_floor: '#5a3d28',
+  checker_floor: '#d4cdc0',
+  clinic_floor: '#7f9b98',
+  concrete_floor: '#4c5258',
+  wall_brick: '#6d3528',
+  wall_stone: '#66635c',
+  window_glass: '#304355',
+  window_boarded: '#6e5235',
+  door_open: '#181c22',
+  jail_bars: '#2b3038',
+  fence: '#2d3f26',
+  tree_pine: '#21301b',
+  tree_leaf: '#263720',
+  farway_tree: '#4a3827',
+  bunk_bed: '#5a3d28',
+  hospital_bed: '#7f9b98',
+  counter: '#5a3d28',
+  crate: '#4c5258',
+  generator: '#4c5258',
+  radio_tower: '#2d3f26',
+};
+
+const PROP_TILES = new Set<TileKind>([
+  'bunk_bed',
+  'hospital_bed',
+  'counter',
+  'crate',
+  'generator',
+  'radio_tower',
+  'jail_bars',
+  'fence',
+  'tree_pine',
+  'tree_leaf',
+  'farway_tree',
+]);
+
+function drawTilesetCell(
+  octx: CanvasRenderingContext2D,
+  tileset: HTMLImageElement,
+  kind: TileKind,
+  dx: number,
+  dy: number
+) {
+  const [row, col] = TILE_CELL[kind];
+  // Exact pixel bounds measured from tileset_town_expanded.png (1024x1024, 10x10):
+  // cells start at ~18px with ~100.4px stride and ~84px inner art (trim 2px safety margin).
+  const scale = tileset.naturalWidth / 1024;
+  const sx = Math.round((18 + col * 100.4 + 2) * scale);
+  const sy = Math.round((18 + row * 100.4 + 2) * scale);
+  const sw = Math.round(80 * scale);
+  const sh = Math.round(80 * scale);
+  octx.drawImage(tileset, sx, sy, sw, sh, dx, dy, TILE_SIZE, TILE_SIZE);
+}
+
+function getNeighborFloor(tx: number, ty: number): TileKind {
+  const offsets: Array<[number, number]> = [
+    [-1, 0],
+    [1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (const [ox, oy] of offsets) {
+    const row = TILE_GRID[ty + oy];
+    if (!row) continue;
+    const t = row[tx + ox];
+    if (t === 'wood_floor' || t === 'checker_floor' || t === 'clinic_floor' || t === 'concrete_floor') {
+      return t;
+    }
+  }
+  return 'wood_floor';
+}
+
+function renderTilemapToOffscreen(tileset: HTMLImageElement): HTMLCanvasElement {
+  const off = document.createElement('canvas');
+  off.width = WORLD_WIDTH;
+  off.height = WORLD_HEIGHT;
+  const octx = off.getContext('2d');
+  if (!octx) return off;
+
+  octx.imageSmoothingEnabled = false;
+
+  for (let ty = 0; ty < MAP_ROWS; ty++) {
+    for (let tx = 0; tx < MAP_COLS; tx++) {
+      const kind = TILE_GRID[ty][tx];
+      const dx = tx * TILE_SIZE;
+      const dy = ty * TILE_SIZE;
+
+      // Always paint clean background color first (prevents gaps on prop tiles)
+      octx.fillStyle = TILE_BG_COLOR[kind] || '#263720';
+      octx.fillRect(dx, dy, TILE_SIZE, TILE_SIZE);
+
+      if (PROP_TILES.has(kind)) {
+        // Draw matching grass/dirt/building floor underneath props
+        const under: TileKind =
+          kind === 'tree_pine' || kind === 'tree_leaf' || kind === 'fence' || kind === 'radio_tower'
+            ? 'grass'
+            : kind === 'farway_tree'
+            ? 'dirt'
+            : getNeighborFloor(tx, ty);
+        drawTilesetCell(octx, tileset, under, dx, dy);
+      }
+
+      drawTilesetCell(octx, tileset, kind, dx, dy);
+
+      // Subtle visual accent for brick/stone walls and highway center line
+      if (kind === 'wall_brick' || kind === 'wall_stone') {
+        octx.fillStyle = 'rgba(0,0,0,0.12)';
+        octx.fillRect(dx, dy + TILE_SIZE - 3, TILE_SIZE, 3);
+      } else if (kind === 'road') {
+        if (tx % 2 === 0 && (ty === 7 || ty === 41 || ty === 66)) {
+          octx.fillStyle = 'rgba(234, 179, 8, 0.55)';
+          octx.fillRect(dx + 6, dy + TILE_SIZE - 2, TILE_SIZE - 12, 2);
+        }
+      }
+    }
+  }
+
+  return off;
+}
+
 export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<RoomStateSnapshot>(state);
@@ -44,20 +207,12 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
 
   stateRef.current = state;
 
-  // Preload map, 3 survivor packs, entity spritesheet once
+  // Preload tileset, 3 survivor packs (512x768), entity spritesheet (768x384) once
   useEffect(() => {
-    const mapImg = new Image();
-    mapImg.src = '/assets/map_town_full.png';
-    mapImg.onload = () => {
-      const off = document.createElement('canvas');
-      off.width = WORLD_WIDTH;
-      off.height = WORLD_HEIGHT;
-      const octx = off.getContext('2d');
-      if (octx) {
-        octx.imageSmoothingEnabled = false;
-        octx.drawImage(mapImg, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-      }
-      assetsRef.current.mapOffscreen = off;
+    const tileset = new Image();
+    tileset.src = '/assets/tileset_town_expanded.png';
+    tileset.onload = () => {
+      assetsRef.current.mapOffscreen = renderTilemapToOffscreen(tileset);
       assetsRef.current.loaded = true;
     };
 
@@ -150,8 +305,14 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       camX += (targetX - camX) * 0.14;
       camY += (targetY - camY) * 0.14;
 
-      const offsetX = Math.round(viewW / 2 - camX);
-      const offsetY = Math.round(viewH / 2 - camY);
+      // Clamp camera cleanly within world bounds
+      const halfW = viewW / 2;
+      const halfH = viewH / 2;
+      const clampedCamX = WORLD_WIDTH > viewW ? Math.max(halfW, Math.min(WORLD_WIDTH - halfW, camX)) : WORLD_WIDTH / 2;
+      const clampedCamY = WORLD_HEIGHT > viewH ? Math.max(halfH, Math.min(WORLD_HEIGHT - halfH, camY)) : WORLD_HEIGHT / 2;
+
+      const offsetX = Math.round(halfW - clampedCamX);
+      const offsetY = Math.round(halfH - clampedCamY);
 
       ctx.imageSmoothingEnabled = false;
       ctx.fillStyle = '#090b0f';
@@ -160,20 +321,26 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       ctx.save();
       ctx.translate(offsetX, offsetY);
 
-      // Draw cached offscreen map
+      // Draw cached offscreen 100x75 tilemap (only visible region for speed)
       if (assetsRef.current.mapOffscreen) {
-        ctx.drawImage(assetsRef.current.mapOffscreen, 0, 0);
+        const sx = Math.max(0, Math.floor(clampedCamX - halfW));
+        const sy = Math.max(0, Math.floor(clampedCamY - halfH));
+        const sw = Math.min(WORLD_WIDTH - sx, Math.ceil(viewW) + 2);
+        const sh = Math.min(WORLD_HEIGHT - sy, Math.ceil(viewH) + 2);
+        if (sw > 0 && sh > 0) {
+          ctx.drawImage(assetsRef.current.mapOffscreen, sx, sy, sw, sh, sx, sy, sw, sh);
+        }
       } else {
         ctx.fillStyle = '#18201c';
         ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
       }
 
-      const cullMinX = camX - viewW / 2 - 120;
-      const cullMaxX = camX + viewW / 2 + 120;
-      const cullMinY = camY - viewH / 2 - 120;
-      const cullMaxY = camY + viewH / 2 + 120;
+      const cullMinX = clampedCamX - halfW - 120;
+      const cullMaxX = clampedCamX + halfW + 120;
+      const cullMinY = clampedCamY - halfH - 120;
+      const cullMaxY = clampedCamY + halfH + 120;
 
-      // Building status badges (beds, talisman, door, breach)
+      // Building status badges (beds, talisman, doors, breach)
       for (const bdef of BUILDING_LIST) {
         const bstate = st.buildings.find((b) => b.id === bdef.id);
         if (!bstate) continue;
@@ -192,24 +359,29 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
         const tx = bdef.talismanPos.x;
         const ty = bdef.talismanPos.y;
         ctx.beginPath();
-        ctx.arc(tx, ty, 12, 0, Math.PI * 2);
+        ctx.arc(tx, ty, 11, 0, Math.PI * 2);
         ctx.fillStyle = bstate.talismanActive ? 'rgba(217, 145, 59, 0.85)' : 'rgba(184, 50, 50, 0.9)';
         ctx.fill();
         ctx.strokeStyle = bstate.talismanReinforced ? '#fde68a' : '#111827';
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        // Door state badge
-        ctx.fillStyle = bstate.doorOpen ? 'rgba(72, 107, 74, 0.8)' : 'rgba(184, 50, 50, 0.85)';
-        ctx.fillRect(bdef.door.x + 12, bdef.door.y + 18, bdef.door.w - 24, 12);
+        // Door state indicator for EVERY doorway (supports 3 doors in Motel)
+        for (const d of bdef.doors) {
+          ctx.fillStyle = bstate.doorOpen ? 'rgba(52, 211, 153, 0.6)' : 'rgba(220, 38, 38, 0.85)';
+          ctx.fillRect(d.x + 4, d.y + 4, d.w - 8, d.h - 8);
+          ctx.strokeStyle = bstate.doorOpen ? '#065f46' : '#7f1d1d';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(d.x + 4, d.y + 4, d.w - 8, d.h - 8);
+        }
 
         // Header label above building
         const lx = bdef.bounds.x + bdef.bounds.w / 2;
-        const ly = bdef.bounds.y - 10;
+        const ly = bdef.bounds.y - 8;
         const label = `${bdef.shortName} • ${bstate.occupantsCount}/${bstate.bedCapacity} ${bstate.talismanActive ? '🛡' : '⚠'}`;
         ctx.font = 'bold 12px ui-monospace, monospace';
         const tw = ctx.measureText(label).width + 16;
-        ctx.fillStyle = 'rgba(11, 12, 16, 0.84)';
+        ctx.fillStyle = 'rgba(11, 12, 16, 0.86)';
         ctx.fillRect(lx - tw / 2, ly - 15, tw, 20);
         ctx.strokeStyle = bstate.knocking ? '#ef4444' : 'rgba(217, 145, 59, 0.45)';
         ctx.lineWidth = 1;
@@ -223,22 +395,22 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       if (st.farwayTreeOpen) {
         const pulse = 0.55 + Math.sin(Date.now() / 300) * 0.25;
         ctx.beginPath();
-        ctx.arc(FARWAY_TREE.x, FARWAY_TREE.y, 44, 0, Math.PI * 2);
+        ctx.arc(FARWAY_TREE.x, FARWAY_TREE.y, 40, 0, Math.PI * 2);
         ctx.strokeStyle = `rgba(192, 132, 252, ${pulse})`;
         ctx.lineWidth = 4;
         ctx.stroke();
-        ctx.fillStyle = '#e9d5ff';
-        ctx.font = 'bold 12px ui-monospace, monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('ДАЛЁКОЕ ДЕРЕВО', FARWAY_TREE.x, FARWAY_TREE.y - 52);
       }
+      ctx.fillStyle = '#e9d5ff';
+      ctx.font = 'bold 11px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('ДАЛЁКОЕ ДЕРЕВО', FARWAY_TREE.x, FARWAY_TREE.y - 30);
 
       // Interactable markers (Generator, Radio)
       for (const inter of INTERACTABLES) {
         if (inter.kind !== 'generator' && inter.kind !== 'radio') continue;
         if (inter.x < cullMinX || inter.x > cullMaxX || inter.y < cullMinY || inter.y > cullMaxY) continue;
         const pct = inter.kind === 'generator' ? st.generatorProgress : st.radioProgress;
-        ctx.fillStyle = 'rgba(11, 12, 16, 0.85)';
+        ctx.fillStyle = 'rgba(11, 12, 16, 0.88)';
         ctx.fillRect(inter.x - 42, inter.y - 48, 84, 20);
         ctx.fillStyle = inter.kind === 'generator' ? '#f59e0b' : '#38bdf8';
         ctx.fillRect(inter.x - 40, inter.y - 32, (80 * pct) / 100, 3);
@@ -262,7 +434,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       for (const node of st.lootNodes) {
         if (node.x < cullMinX || node.x > cullMaxX || node.y < cullMinY || node.y > cullMaxY) continue;
         ctx.beginPath();
-        ctx.arc(node.x, node.y, 16, 0, Math.PI * 2);
+        ctx.arc(node.x, node.y, 15, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(217, 145, 59, 0.22)';
         ctx.fill();
         ctx.strokeStyle = 'rgba(240, 182, 103, 0.7)';
@@ -271,7 +443,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
 
         const iconImg = assetsRef.current.icons[node.itemId];
         if (iconImg && iconImg.complete && iconImg.naturalWidth > 0) {
-          ctx.drawImage(iconImg, node.x - 13, node.y - 13, 26, 26);
+          ctx.drawImage(iconImg, node.x - 12, node.y - 12, 24, 24);
         }
       }
 
@@ -284,7 +456,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
         ctx.stroke();
       }
 
-      // Players (depth-sorted, viewport culled)
+      // Players (depth-sorted, viewport culled, exact 128x128 cell anchored at feet [64, 122])
       const sortedPlayers = [...st.players].sort((a, b) => {
         const ay = smoothPlayersRef.current.get(a.idx)?.y ?? a.y;
         const by = smoothPlayersRef.current.get(b.idx)?.y ?? b.y;
@@ -292,6 +464,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       });
 
       const bobPhase = Date.now() / 120;
+      const drawSize = 52;
       for (const p of sortedPlayers) {
         if (p.status === 'DEAD' || p.status === 'EXILED') continue;
         const sm = smoothPlayersRef.current.get(p.idx);
@@ -301,47 +474,54 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
 
         const dir = sm?.dir ?? p.dir;
         const moving = sm ? (sm.flags & 1) !== 0 : p.moving;
-        const bob = moving ? Math.abs(Math.sin(bobPhase + p.idx)) * 4 : 0;
+        const bob = moving ? Math.abs(Math.sin(bobPhase + p.idx)) * 3 : 0;
+        const isSelf = st.self?.id === p.id;
 
-        // Shadow
-        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        // Ground shadow strictly centered at feet (px, py)
+        ctx.fillStyle = 'rgba(0,0,0,0.42)';
         ctx.beginPath();
-        ctx.ellipse(px, py + 14, 15, 7, 0, 0, Math.PI * 2);
+        ctx.ellipse(px, py, 12, 6, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Draw 16-bit character sprite from pack (6 rows x 4 cols)
+        // Circular hitbox / selection ring strictly centered at (px, py) with radius 12px
+        ctx.beginPath();
+        ctx.arc(px, py, 12, 0, Math.PI * 2);
+        ctx.strokeStyle = isSelf ? '#fbbf24' : 'rgba(248, 250, 252, 0.25)';
+        ctx.lineWidth = isSelf ? 2 : 1;
+        ctx.stroke();
+
+        // Draw 16-bit character sprite from uniform 128x128 cell anchored at feet (64, 122)
         const packImg = assetsRef.current.packs[p.spritePack];
         if (packImg && packImg.complete && packImg.naturalWidth > 0) {
-          const cw = packImg.naturalWidth / 4;
-          const ch = packImg.naturalHeight / 6;
           const col = Math.max(0, Math.min(3, dir));
           const row = Math.max(0, Math.min(5, p.spriteRow));
-          ctx.drawImage(packImg, col * cw, row * ch, cw, ch, px - 28, py - 44 - bob, 56, 60);
+          ctx.drawImage(
+            packImg,
+            col * 128,
+            row * 128,
+            128,
+            128,
+            px - drawSize / 2,
+            py - drawSize * (122 / 128) - bob,
+            drawSize,
+            drawSize
+          );
         } else {
           ctx.fillStyle = p.badgeColor;
-          ctx.fillRect(px - 12, py - 24, 24, 34);
+          ctx.fillRect(px - 10, py - 32, 20, 32);
         }
 
-        // Self ring highlight
-        const isSelf = st.self?.id === p.id;
-        if (isSelf) {
-          ctx.strokeStyle = '#fbbf24';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.ellipse(px, py + 13, 19, 9, 0, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-
-        // Nameplate + profession color badge
+        // Nameplate strictly above head (py - drawSize)
+        const labelTopY = py - drawSize - bob;
         ctx.font = isSelf ? 'bold 11px ui-monospace, monospace' : '11px ui-monospace, monospace';
         const nameW = ctx.measureText(p.name).width + 18;
-        ctx.fillStyle = 'rgba(11, 12, 16, 0.78)';
-        ctx.fillRect(px - nameW / 2, py - 58 - bob, nameW, 15);
+        ctx.fillStyle = 'rgba(11, 12, 16, 0.8)';
+        ctx.fillRect(px - nameW / 2, labelTopY - 12, nameW, 15);
         ctx.fillStyle = p.badgeColor;
-        ctx.fillRect(px - nameW / 2 + 3, py - 55 - bob, 8, 8);
+        ctx.fillRect(px - nameW / 2 + 3, labelTopY - 9, 8, 8);
         ctx.fillStyle = isSelf ? '#fde68a' : p.status === 'JAILED' ? '#93c5fd' : '#f1f5f9';
         ctx.textAlign = 'left';
-        ctx.fillText(p.name, px - nameW / 2 + 14, py - 47 - bob);
+        ctx.fillText(p.name, px - nameW / 2 + 14, labelTopY - 1);
 
         // Speech bubble
         if (p.speechBubble && p.speechBubble.expiresAt > Date.now()) {
@@ -352,37 +532,63 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
             p.speechBubble.kind === 'radio'
               ? 'rgba(12, 74, 110, 0.92)'
               : 'rgba(15, 23, 42, 0.92)';
-          ctx.fillRect(px - bw / 2, py - 84 - bob, bw, 20);
+          ctx.fillRect(px - bw / 2, labelTopY - 36, bw, 20);
           ctx.strokeStyle = p.speechBubble.kind === 'radio' ? '#38bdf8' : 'rgba(217, 145, 59, 0.65)';
-          ctx.strokeRect(px - bw / 2, py - 84 - bob, bw, 20);
+          ctx.strokeRect(px - bw / 2, labelTopY - 36, bw, 20);
           ctx.fillStyle = '#f8fafc';
           ctx.textAlign = 'center';
-          ctx.fillText(text, px, py - 70 - bob);
+          ctx.fillText(text, px, labelTopY - 22);
         }
       }
 
-      // Night Entities
+      // Night Entities (768x384, 6x3 uniform 128x128 cells, feet anchor [64, 122])
       const entImg = assetsRef.current.entities;
+      const entSize = 58;
       st.entities.forEach((e, idx) => {
         const sm = smoothEntitiesRef.current.get(idx);
         const ex = sm?.x ?? e.x;
         const ey = sm?.y ?? e.y;
+        if (ex < cullMinX || ex > cullMaxX || ey < cullMinY || ey > cullMaxY) return;
         const row = e.shadowForm ? 1 : 0;
         const col = e.spriteCol % 6;
 
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.beginPath();
+        ctx.ellipse(ex, ey, 14, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+
         if (entImg && entImg.complete && entImg.naturalWidth > 0) {
-          const cw = entImg.naturalWidth / 6;
-          const ch = entImg.naturalHeight / 3;
-          ctx.drawImage(entImg, col * cw, row * ch, cw, ch, ex - 32, ey - 48, 64, 68);
+          ctx.drawImage(
+            entImg,
+            col * 128,
+            row * 128,
+            128,
+            128,
+            ex - entSize / 2,
+            ey - entSize * (122 / 128),
+            entSize,
+            entSize
+          );
           if (e.glitchOverlay) {
             ctx.globalAlpha = 0.55;
-            ctx.drawImage(entImg, col * cw, 2 * ch, cw, ch, ex - 36, ey - 52, 72, 76);
+            const gSize = entSize + 6;
+            ctx.drawImage(
+              entImg,
+              col * 128,
+              2 * 128,
+              128,
+              128,
+              ex - gSize / 2,
+              ey - gSize * (122 / 128),
+              gSize,
+              gSize
+            );
             ctx.globalAlpha = 1;
           }
         } else {
           ctx.fillStyle = '#991b1b';
           ctx.beginPath();
-          ctx.arc(ex, ey, 16, 0, Math.PI * 2);
+          ctx.arc(ex, ey - 16, 16, 0, Math.PI * 2);
           ctx.fill();
         }
 
@@ -391,18 +597,18 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
           ctx.font = 'italic 11px ui-monospace, monospace';
           const bw = ctx.measureText(txt).width + 14;
           ctx.fillStyle = 'rgba(69, 10, 10, 0.9)';
-          ctx.fillRect(ex - bw / 2, ey - 74, bw, 20);
+          ctx.fillRect(ex - bw / 2, ey - entSize - 24, bw, 20);
           ctx.fillStyle = '#fecaca';
           ctx.textAlign = 'center';
-          ctx.fillText(txt, ex, ey - 60);
+          ctx.fillText(txt, ex, ey - entSize - 10);
         }
       });
 
-      // Contextual interact hint above self
+      // Contextual interact hint under self
       if (selfPub && st.phase !== 'LOBBY') {
         const nearLoot = st.lootNodes.some((n) => Math.hypot(n.x - targetX, n.y - targetY) <= 84);
-        const nearGen = Math.hypot(targetX - 1886, targetY - 980) <= 115;
-        const nearRadio = Math.hypot(targetX - 2132, targetY - 954) <= 115;
+        const nearGen = Math.hypot(targetX - GENERATOR_POS.x, targetY - GENERATOR_POS.y) <= 115;
+        const nearRadio = Math.hypot(targetX - RADIO_TOWER_POS.x, targetY - RADIO_TOWER_POS.y) <= 115;
         const nearTree = st.farwayTreeOpen && Math.hypot(targetX - FARWAY_TREE.x, targetY - FARWAY_TREE.y) <= 105;
         if (nearLoot || nearGen || nearRadio || nearTree) {
           const hint = nearLoot
@@ -415,10 +621,10 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
           ctx.font = 'bold 11px ui-monospace, monospace';
           const hw = ctx.measureText(hint).width + 14;
           ctx.fillStyle = 'rgba(217, 145, 59, 0.95)';
-          ctx.fillRect(targetX - hw / 2, targetY + 20, hw, 18);
+          ctx.fillRect(targetX - hw / 2, targetY + 18, hw, 18);
           ctx.fillStyle = '#0f0d0a';
           ctx.textAlign = 'center';
-          ctx.fillText(hint, targetX, targetY + 33);
+          ctx.fillText(hint, targetX, targetY + 31);
         }
       }
 
@@ -446,32 +652,53 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
         ctx.strokeRect(0, 0, viewW, viewH);
       }
 
-      // Compact mini-map top-right (shifted below header on narrow mobile viewports)
+      // Mini-map top-right showing all 10 buildings, roads, Farway Tree, and all players
       if (viewW >= 340) {
         const isMobile = viewW < 640;
-        const mmW = isMobile ? 104 : 148;
-        const mmH = isMobile ? 59 : 84;
+        const mmW = isMobile ? 112 : 168;
+        const mmH = isMobile ? 84 : 126;
         const mmX = viewW - mmW - 10;
         const mmY = isMobile ? 62 : 10;
-        ctx.fillStyle = 'rgba(11, 12, 16, 0.78)';
+        ctx.fillStyle = 'rgba(11, 12, 16, 0.84)';
         ctx.fillRect(mmX, mmY, mmW, mmH);
-        ctx.strokeStyle = 'rgba(143, 163, 184, 0.35)';
+        ctx.strokeStyle = 'rgba(143, 163, 184, 0.45)';
         ctx.lineWidth = 1;
         ctx.strokeRect(mmX, mmY, mmW, mmH);
         const sx = mmW / WORLD_WIDTH;
         const sy = mmH / WORLD_HEIGHT;
+
+        // Roads on minimap
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.45)';
+        ctx.fillRect(mmX + 8 * TILE_SIZE * sx, mmY + 7 * TILE_SIZE * sy, 84 * TILE_SIZE * sx, 2 * TILE_SIZE * sy);
+        ctx.fillRect(mmX + 8 * TILE_SIZE * sx, mmY + 66 * TILE_SIZE * sy, 84 * TILE_SIZE * sx, 2 * TILE_SIZE * sy);
+        ctx.fillRect(mmX + 8 * TILE_SIZE * sx, mmY + 7 * TILE_SIZE * sy, 2 * TILE_SIZE * sx, 61 * TILE_SIZE * sy);
+        ctx.fillRect(mmX + 90 * TILE_SIZE * sx, mmY + 7 * TILE_SIZE * sy, 2 * TILE_SIZE * sx, 61 * TILE_SIZE * sy);
+        ctx.fillRect(mmX, mmY + 41 * TILE_SIZE * sy, mmW, 2 * TILE_SIZE * sy);
+
+        // 10 Buildings on minimap
         for (const bdef of BUILDING_LIST) {
           const bs = st.buildings.find((b) => b.id === bdef.id);
-          ctx.fillStyle = bs?.active ? (bs.talismanActive ? 'rgba(217, 145, 59, 0.5)' : 'rgba(239, 68, 68, 0.65)') : 'rgba(71, 85, 105, 0.35)';
+          ctx.fillStyle = bs?.active
+            ? bs.talismanActive
+              ? 'rgba(217, 145, 59, 0.65)'
+              : 'rgba(239, 68, 68, 0.78)'
+            : 'rgba(71, 85, 105, 0.35)';
           ctx.fillRect(mmX + bdef.bounds.x * sx, mmY + bdef.bounds.y * sy, bdef.bounds.w * sx, bdef.bounds.h * sy);
         }
+
+        // Farway Tree dot
+        ctx.fillStyle = '#c084fc';
+        ctx.fillRect(mmX + FARWAY_TREE.x * sx - 2, mmY + FARWAY_TREE.y * sy - 2, 4, 4);
+
+        // Players on minimap
         for (const p of st.players) {
           if (p.status === 'DEAD' || p.status === 'EXILED') continue;
           const sm = smoothPlayersRef.current.get(p.idx);
           const mx = mmX + (sm?.x ?? p.x) * sx;
           const my = mmY + (sm?.y ?? p.y) * sy;
-          ctx.fillStyle = st.self?.id === p.id ? '#fbbf24' : p.badgeColor;
-          ctx.fillRect(mx - 1.5, my - 1.5, 3, 3);
+          const isSelf = st.self?.id === p.id;
+          ctx.fillStyle = isSelf ? '#fbbf24' : p.badgeColor;
+          ctx.fillRect(mx - (isSelf ? 2.5 : 1.5), my - (isSelf ? 2.5 : 1.5), isSelf ? 5 : 3, isSelf ? 5 : 3);
         }
       }
 

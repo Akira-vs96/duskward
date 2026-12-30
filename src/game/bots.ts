@@ -1,5 +1,11 @@
 import { BuildingId, Phase } from './types';
-import { BUILDING_LIST, BUILDINGS } from './mapTown';
+import {
+  BUILDING_LIST,
+  BUILDINGS,
+  CENTRAL_SQUARE_SPAWNS,
+  GENERATOR_POS,
+  RADIO_TOWER_POS,
+} from './mapTown';
 
 const BOT_FIRST_NAMES = [
   'Артём', 'Ольга', 'Максим', 'Дарья', 'Кирилл', 'Елена', 'Иван', 'Анна',
@@ -46,6 +52,10 @@ export function pickBotName(usedNames: Set<string>, index: number): string {
 export interface BotBrain {
   targetX: number;
   targetY: number;
+  path: Array<{ x: number; y: number }>;
+  lastProgressX: number;
+  lastProgressY: number;
+  lastProgressAt: number;
   nextDecisionAt: number;
   nextChatAt: number;
   preferredBuilding: BuildingId;
@@ -54,11 +64,18 @@ export interface BotBrain {
 export function createBotBrain(seed: number, activeBuildings: BuildingId[]): BotBrain {
   const pickB = activeBuildings[seed % activeBuildings.length] ?? 'colony_house';
   const b = BUILDINGS[pickB];
+  const pts = b.spawnPoints?.length ? b.spawnPoints : [b.spawnPoint];
+  const pt = pts[seed % pts.length];
+  const now = Date.now();
   return {
-    targetX: b.spawnPoint.x + Math.floor((Math.random() - 0.5) * 140),
-    targetY: b.spawnPoint.y + Math.floor((Math.random() - 0.5) * 80),
-    nextDecisionAt: Date.now() + 800 + Math.random() * 2500,
-    nextChatAt: Date.now() + 5000 + Math.random() * 14000,
+    targetX: pt.x,
+    targetY: pt.y,
+    path: [],
+    lastProgressX: pt.x,
+    lastProgressY: pt.y,
+    lastProgressAt: now,
+    nextDecisionAt: now + 1200 + Math.random() * 2500,
+    nextChatAt: now + 5000 + Math.random() * 14000,
     preferredBuilding: pickB,
   };
 }
@@ -76,28 +93,38 @@ export function pickBotLine(isInfected: boolean, phase: Phase): string | null {
 
 export function chooseDayTarget(
   activeBuildings: BuildingId[],
-  isInfected: boolean
+  _isInfected: boolean
 ): { x: number; y: number; buildingId: BuildingId | null } {
   const roll = Math.random();
-  if (roll < 0.35 && activeBuildings.includes('generator_depot')) {
+  if (roll < 0.25 && activeBuildings.includes('generator_depot')) {
     return {
-      x: isInfected ? 1880 + (Math.random() - 0.5) * 80 : 1960 + (Math.random() - 0.5) * 180,
-      y: 970 + (Math.random() - 0.5) * 80,
+      x: GENERATOR_POS.x + 64,
+      y: GENERATOR_POS.y,
       buildingId: 'generator_depot',
+    };
+  }
+  if (roll < 0.35) {
+    return {
+      x: RADIO_TOWER_POS.x - 110,
+      y: RADIO_TOWER_POS.y,
+      buildingId: null,
     };
   }
   if (roll < 0.8) {
     const bid = activeBuildings[Math.floor(Math.random() * activeBuildings.length)] ?? 'colony_house';
     const b = BUILDINGS[bid];
+    const pts = b.spawnPoints?.length ? b.spawnPoints : [b.spawnPoint];
+    const pt = pts[Math.floor(Math.random() * pts.length)];
     return {
-      x: b.interior.x + 50 + Math.random() * Math.max(40, b.interior.w - 100),
-      y: b.interior.y + 50 + Math.random() * Math.max(40, b.interior.h - 100),
+      x: pt.x,
+      y: pt.y,
       buildingId: bid,
     };
   }
+  const sq = CENTRAL_SQUARE_SPAWNS[Math.floor(Math.random() * CENTRAL_SQUARE_SPAWNS.length)];
   return {
-    x: 700 + Math.random() * 1300,
-    y: 660 + Math.random() * 520,
+    x: sq.x,
+    y: sq.y,
     buildingId: null,
   };
 }
@@ -105,9 +132,11 @@ export function chooseDayTarget(
 export function chooseNightShelter(activeBuildings: BuildingId[], preferred: BuildingId): { x: number; y: number; buildingId: BuildingId } {
   const bid = activeBuildings.includes(preferred) ? preferred : (activeBuildings[0] ?? BUILDING_LIST[0].id);
   const b = BUILDINGS[bid];
+  const pts = b.spawnPoints?.length ? b.spawnPoints : [b.spawnPoint];
+  const pt = pts[Math.floor(Math.random() * pts.length)];
   return {
-    x: b.interior.x + 60 + Math.random() * Math.max(40, b.interior.w - 120),
-    y: b.interior.y + 60 + Math.random() * Math.max(40, b.interior.h - 120),
+    x: pt.x,
+    y: pt.y,
     buildingId: bid,
   };
 }

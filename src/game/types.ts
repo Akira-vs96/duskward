@@ -19,6 +19,11 @@ export type BuildingId =
   | 'sheriff_station'
   | 'diner'
   | 'clinic'
+  | 'post_office'
+  | 'motel'
+  | 'house_road'
+  | 'house_forest'
+  | 'chapel'
   | 'generator_depot';
 
 export type NightAnomalyId =

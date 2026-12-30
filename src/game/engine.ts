@@ -30,14 +30,19 @@ import {
   BUILDINGS,
   ENTITY_SPAWN_RING,
   FARWAY_TREE,
+  findGridPath,
+  GENERATOR_POS,
   getBuildingAt,
+  getDistributedSpawnPoint,
   getScaledBedCapacity,
   getSafeTeleportDestination,
   isBuildingActiveForPreset,
   JAIL_CELL_POINT,
   LOOT_SPAWN_POINTS,
   pushOutOfClosedDoor,
+  RADIO_TOWER_POS,
   resolveWorldMovement,
+  WORLD_WIDTH,
 } from './mapTown';
 import {
   BotBrain,
@@ -214,7 +219,7 @@ function spawnLootNodes(preset: RoomSettings['preset']): LootNodeState[] {
   let idx = 0;
   for (const sp of LOOT_SPAWN_POINTS) {
     if (sp.buildingId && !isBuildingActiveForPreset(sp.buildingId, preset)) continue;
-    const itemId = pool[idx % pool.length];
+    const itemId = sp.preferredItem ?? pool[idx % pool.length];
     nodes.push({
       id: `loot_${idx}_${Date.now()}`,
       x: sp.x,
@@ -240,8 +245,9 @@ function createInternalPlayer(params: {
 }): InternalPlayer {
   const prof = getProfession(params.professionId);
   const dossier = generateBunkerDossier(prof, params.idx + 1);
-  const spawnX = BUILDINGS.colony_house.spawnPoint.x + ((params.idx % 6) - 2.5) * 44;
-  const spawnY = BUILDINGS.colony_house.spawnPoint.y + (Math.floor(params.idx / 6) - 1.5) * 40;
+  const sp = getDistributedSpawnPoint(params.idx, params.activeBuildings);
+  const spawnX = sp.x;
+  const spawnY = sp.y;
   const maxInv = prof.id === 'driver' ? 5 : 3;
   const startInv: string[] = [dossier.hobbyItemId];
   if (prof.id === 'sheriff' && !startInv.includes('handcuffs')) startInv.push('handcuffs');
@@ -276,8 +282,8 @@ function createInternalPlayer(params: {
     maxStamina: dossier.phobiaId === 'asthma' ? 75 : 100,
     inventory: startInv.slice(0, maxInv),
     maxInventory: maxInv,
-    currentBuilding: 'colony_house',
-    lastRoomTag: 'Дом Колонии',
+    currentBuilding: sp.buildingId,
+    lastRoomTag: sp.buildingId ? BUILDINGS[sp.buildingId].name : 'Центральная площадь',
     abilityCooldownUntil: 0,
     abilityUsedToday: false,
     abilityUsedMatch: false,
@@ -418,7 +424,7 @@ function buildSelfPrivate(room: InternalRoom, p: InternalPlayer): SelfPlayerPriv
       p.trueProfessionId === 'detective' ? room.footprints.slice(-30) : undefined,
     brokenCables:
       p.trueProfessionId === 'electrician' && room.cablesCut
-        ? [{ x: 1886, y: 980 }, { x: 2132, y: 954 }]
+        ? [GENERATOR_POS, RADIO_TOWER_POS]
         : undefined,
   };
 }
@@ -448,14 +454,8 @@ function buildSnapshotFor(room: InternalRoom, viewer: InternalPlayer | null): Ro
     return pub;
   });
 
-  // Update building occupants count
-  const counts: Record<BuildingId, number> = {
-    colony_house: 0,
-    sheriff_station: 0,
-    diner: 0,
-    clinic: 0,
-    generator_depot: 0,
-  };
+  // Update building occupants count dynamically for all 10 buildings
+  const counts = Object.fromEntries(BUILDING_LIST.map((b) => [b.id, 0])) as Record<BuildingId, number>;
   for (const p of room.players) {
     if (p.currentBuilding && p.status !== 'DEAD' && p.status !== 'EXILED') {
       counts[p.currentBuilding]++;
@@ -1018,11 +1018,14 @@ function enterPhase(io: SocketIOServer, room: InternalRoom, nextPhase: Phase) {
       p.nominationTargetId = null;
       p.voteTargetId = null;
     });
-    // Gather everyone inside Colony House for Council visual
+    // Gather everyone safely inside Colony House for Council visual
+    const chInt = BUILDINGS.colony_house.interior;
     room.players.forEach((p, i) => {
       if (p.status === 'DEAD' || p.status === 'EXILED') return;
-      p.x = BUILDINGS.colony_house.spawnPoint.x + ((i % 6) - 2.5) * 48;
-      p.y = BUILDINGS.colony_house.spawnPoint.y + (Math.floor(i / 6) - 1.5) * 34;
+      const col = i % 10;
+      const row = Math.floor(i / 10);
+      p.x = Math.round(chInt.x + 128 + col * 46);
+      p.y = Math.round(chInt.y + 116 + row * 48);
       p.currentBuilding = 'colony_house';
     });
     addSystemMessage(io, room, '⚖️ Мега-Совет «Бункера»: Этап 1 — Выдвижение подозреваемых.');
@@ -1128,9 +1131,10 @@ function stepBots(io: SocketIOServer, room: InternalRoom, now: number) {
       brain.nextDecisionAt = now + 5000;
     }
 
-    // Movement goals
+    // Movement goals with A* navigation through doorways
     if (room.phase === 'DAY' || room.phase === 'NIGHT') {
-      if (now >= brain.nextDecisionAt) {
+      const stuck = now - brain.lastProgressAt > 1200 && Math.hypot(p.x - brain.lastProgressX, p.y - brain.lastProgressY) < 12;
+      if (now >= brain.nextDecisionAt || stuck) {
         if (room.phase === 'NIGHT') {
           const shelter = chooseNightShelter(activeIds, brain.preferredBuilding);
           brain.targetX = shelter.x;
@@ -1140,7 +1144,11 @@ function stepBots(io: SocketIOServer, room: InternalRoom, now: number) {
           brain.targetX = dest.x;
           brain.targetY = dest.y;
         }
-        brain.nextDecisionAt = now + 3500 + Math.random() * 4500;
+        brain.path = findGridPath(p.x, p.y, brain.targetX, brain.targetY);
+        brain.lastProgressX = p.x;
+        brain.lastProgressY = p.y;
+        brain.lastProgressAt = now;
+        brain.nextDecisionAt = now + 4500 + Math.random() * 5500;
 
         // Subtle bot progress on Generator/Radio
         if (room.phase === 'DAY' && p.currentBuilding === 'generator_depot') {
@@ -1155,10 +1163,20 @@ function stepBots(io: SocketIOServer, room: InternalRoom, now: number) {
         }
       }
 
-      const dx = brain.targetX - p.x;
-      const dy = brain.targetY - p.y;
+      if (Math.hypot(p.x - brain.lastProgressX, p.y - brain.lastProgressY) >= 16) {
+        brain.lastProgressX = p.x;
+        brain.lastProgressY = p.y;
+        brain.lastProgressAt = now;
+      }
+
+      while (brain.path.length > 0 && Math.hypot(brain.path[0].x - p.x, brain.path[0].y - p.y) <= 22) {
+        brain.path.shift();
+      }
+      const nextWp = brain.path[0] ?? { x: brain.targetX, y: brain.targetY };
+      const dx = nextWp.x - p.x;
+      const dy = nextWp.y - p.y;
       const dist = Math.hypot(dx, dy);
-      if (dist > 26) {
+      if (dist > 14) {
         p.inputDx = dx / dist;
         p.inputDy = dy / dist;
       } else {
@@ -1206,7 +1224,7 @@ function stepEntities(room: InternalRoom, dt: number, now: number) {
   for (const e of room.entities) {
     const bid = e.targetBuilding ?? 'colony_house';
     const b = BUILDINGS[bid];
-    const target = repelled ? { x: e.x < 1344 ? 220 : 2460, y: e.y } : b.outsidePoint;
+    const target = repelled ? { x: e.x < WORLD_WIDTH / 2 ? 180 : WORLD_WIDTH - 180, y: e.y } : b.outsidePoint;
     const dx = target.x - e.x;
     const dy = target.y - e.y;
     const dist = Math.hypot(dx, dy);
@@ -1620,6 +1638,15 @@ export function attachGameSocketHandlers(io: SocketIOServer) {
       room.winner = null;
 
       assignRolesAndProfessions(room);
+      const activeIdsForStart = getActiveBuildingIds(room);
+      room.players.forEach((pl, i) => {
+        const sp = getDistributedSpawnPoint(i, activeIdsForStart);
+        pl.x = sp.x;
+        pl.y = sp.y;
+        pl.currentBuilding = sp.buildingId;
+        pl.lastRoomTag = sp.buildingId ? BUILDINGS[sp.buildingId].name : 'Центральная площадь';
+        if (pl.isBot) pl.botBrain = createBotBrain(i, activeIdsForStart);
+      });
       enterPhase(io, room, 'DAY');
       cb?.({ ok: true });
     });
@@ -1662,7 +1689,7 @@ export function attachGameSocketHandlers(io: SocketIOServer) {
       }
 
       // 2. Generator
-      if (Math.hypot(p.x - 1886, p.y - 980) <= 115 && room.phase === 'DAY') {
+      if (Math.hypot(p.x - GENERATOR_POS.x, p.y - GENERATOR_POS.y) <= 115 && room.phase === 'DAY') {
         if (p.faction === 'INFECTED' && p.inventory.includes('wire_cutters')) {
           room.generatorProgress = Math.max(0, room.generatorProgress - 10);
           room.cablesCut = true;
@@ -1691,7 +1718,7 @@ export function attachGameSocketHandlers(io: SocketIOServer) {
       }
 
       // 3. Radio Tower
-      if (Math.hypot(p.x - 2132, p.y - 954) <= 115 && room.phase === 'DAY') {
+      if (Math.hypot(p.x - RADIO_TOWER_POS.x, p.y - RADIO_TOWER_POS.y) <= 115 && room.phase === 'DAY') {
         let gain = 7;
         if (p.trueProfessionId === 'programmer') gain *= 2;
         if (p.inventory.includes('radio_tube')) {
@@ -1721,8 +1748,10 @@ export function attachGameSocketHandlers(io: SocketIOServer) {
         return;
       }
 
-      // 5. Door toggle or Talisman interaction for current/nearest building
-      const nearB = BUILDING_LIST.find((b) => Math.hypot(b.door.x + b.door.w / 2 - p.x, b.door.y + 30 - p.y) <= 95);
+      // 5. Door toggle for ANY doorway of the building (e.g. 3 doors in Motel)
+      const nearB = BUILDING_LIST.find((b) =>
+        b.doors.some((d) => Math.hypot(d.x + d.w / 2 - p.x, d.y + d.h / 2 - p.y) <= 84)
+      );
       if (nearB) {
         const bs = room.buildings[nearB.id];
         bs.doorOpen = !bs.doorOpen;

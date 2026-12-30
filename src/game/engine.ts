@@ -105,6 +105,7 @@ interface InternalPlayer {
   y: number;
   dir: number;
   moving: boolean;
+  sprinting: boolean;
   inputDx: number;
   inputDy: number;
   status: PlayerStatus;
@@ -269,6 +270,7 @@ function createInternalPlayer(params: {
     y: Math.round(spawnY),
     dir: 0,
     moving: false,
+    sprinting: false,
     inputDx: 0,
     inputDy: 0,
     status: 'ALIVE',
@@ -1309,6 +1311,13 @@ function startRoomTicker(io: SocketIOServer, room: InternalRoom) {
         if (p.dossier.phobiaId === 'bad_knee') speed *= 0.88;
         if (p.status === 'EXHAUSTED') speed *= 0.8;
 
+        if (p.sprinting && p.stamina > 2) {
+          speed *= 1.42;
+          p.stamina = Math.max(0, p.stamina - 28 * dt);
+        } else {
+          p.stamina = Math.min(p.maxStamina, p.stamina + 16 * dt);
+        }
+
         const prevX = p.x;
         const prevY = p.y;
         const moved = resolveWorldMovement(
@@ -1343,6 +1352,7 @@ function startRoomTicker(io: SocketIOServer, room: InternalRoom) {
         }
       } else {
         p.moving = false;
+        p.stamina = Math.min(p.maxStamina, p.stamina + 18 * dt);
       }
     }
 
@@ -1651,7 +1661,7 @@ export function attachGameSocketHandlers(io: SocketIOServer) {
       cb?.({ ok: true });
     });
 
-    socket.on('player:input', (payload: { dx?: number; dy?: number }) => {
+    socket.on('player:input', (payload: { dx?: number; dy?: number; sprint?: boolean }) => {
       const ref = socketToRoom.get(socket.id);
       if (!ref || ref.isSpectator) return;
       const room = rooms.get(ref.roomCode);
@@ -1663,6 +1673,97 @@ export function attachGameSocketHandlers(io: SocketIOServer) {
       const dy = Number(payload?.dy ?? 0);
       p.inputDx = Number.isFinite(dx) ? Math.max(-1, Math.min(1, dx)) : 0;
       p.inputDy = Number.isFinite(dy) ? Math.max(-1, Math.min(1, dy)) : 0;
+      if (typeof payload?.sprint === 'boolean') {
+        p.sprinting = payload.sprint;
+      }
+    });
+
+    socket.on('player:toggle_flashlight', () => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref || ref.isSpectator) return;
+      const room = rooms.get(ref.roomCode);
+      if (!room) return;
+      const p = room.players.find((x) => x.id === ref.playerId);
+      if (!p || p.status === 'DEAD' || p.status === 'EXILED') return;
+      p.flashlightOn = !p.flashlightOn;
+      room.dirtySnapshot = true;
+      broadcastSnapshot(io, room);
+    });
+
+    socket.on('player:ability', () => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref || ref.isSpectator) return;
+      const room = rooms.get(ref.roomCode);
+      if (!room || room.phase === 'LOBBY' || room.phase === 'ENDED') return;
+      const p = room.players.find((x) => x.id === ref.playerId);
+      if (!p || p.status === 'DEAD' || p.status === 'EXILED' || p.status === 'JAILED') return;
+
+      const now = Date.now();
+      if (now < p.abilityCooldownUntil) {
+        const left = Math.ceil((p.abilityCooldownUntil - now) / 1000);
+        socket.emit('toast', `Навык перезаряжается (${left}с)`);
+        return;
+      }
+
+      p.abilityCooldownUntil = now + 15_000;
+      p.abilityUsedToday = true;
+
+      if (p.faction === 'INFECTED') {
+        const nearGen = Math.hypot(p.x - GENERATOR_POS.x, p.y - GENERATOR_POS.y) <= 130;
+        const nearRadio = Math.hypot(p.x - RADIO_TOWER_POS.x, p.y - RADIO_TOWER_POS.y) <= 130;
+        const nearT = BUILDING_LIST.find((b) => Math.hypot(b.talismanPos.x - p.x, b.talismanPos.y - p.y) <= 120);
+        if (nearGen) {
+          room.generatorProgress = Math.max(0, room.generatorProgress - 8);
+          room.cablesCut = true;
+          p.sabotagedLastNight = true;
+          socket.emit('toast', 'Саботаж: Генератор -8%');
+        } else if (nearRadio) {
+          room.radioProgress = Math.max(0, room.radioProgress - 8);
+          p.sabotagedLastNight = true;
+          socket.emit('toast', 'Саботаж: Радиовышка -8%');
+        } else if (nearT && room.buildings[nearT.id].talismanActive) {
+          const bs = room.buildings[nearT.id];
+          bs.talismanProgress += bs.talismanReinforced ? 25 : 35;
+          p.sabotagedLastNight = true;
+          if (bs.talismanProgress >= 100) {
+            bs.talismanActive = false;
+            socket.emit('toast', `Талисман в «${nearT.shortName}» сломан!`);
+          } else {
+            socket.emit('toast', `Талисман повреждён (${bs.talismanProgress}%)`);
+          }
+        } else {
+          p.stamina = Math.min(p.maxStamina, p.stamina + 40);
+          socket.emit('toast', 'Теневой рывок: +40 стамины');
+        }
+      } else if (p.trueProfessionId === 'doctor' || p.trueProfessionId === 'nurse') {
+        p.hp = Math.min(p.maxHp, p.hp + 30);
+        if (p.status === 'INJURED') {
+          p.status = 'ALIVE';
+          p.dossier.healthText = 'Здоров';
+        }
+        socket.emit('toast', 'Первая помощь: +30 HP');
+      } else if ((p.trueProfessionId === 'carpenter' || p.trueProfessionId === 'guard') && p.currentBuilding) {
+        const b = room.buildings[p.currentBuilding];
+        b.barricades = Math.min(b.maxBarricades, b.barricades + 1);
+        socket.emit('toast', `Укреплена баррикада (${b.name}: ${b.barricades}/${b.maxBarricades})`);
+      } else if (p.trueProfessionId === 'engineer' && Math.hypot(p.x - GENERATOR_POS.x, p.y - GENERATOR_POS.y) <= 130) {
+        room.generatorProgress = Math.min(100, room.generatorProgress + 10);
+        socket.emit('toast', 'Форсаж ремонта: Генератор +10%');
+        checkWinConditions(io, room);
+      } else if (p.trueProfessionId === 'programmer' && Math.hypot(p.x - RADIO_TOWER_POS.x, p.y - RADIO_TOWER_POS.y) <= 130) {
+        room.radioProgress = Math.min(100, room.radioProgress + 10);
+        socket.emit('toast', 'Усиление сигнала: SOS +10%');
+        checkWinConditions(io, room);
+      } else if (p.trueProfessionId === 'priest' && p.currentBuilding && room.buildings[p.currentBuilding].talismanActive) {
+        room.buildings[p.currentBuilding].talismanReinforced = true;
+        socket.emit('toast', 'Талисман усилен!');
+      } else {
+        p.stamina = Math.min(p.maxStamina, p.stamina + 35);
+        socket.emit('toast', 'Прилив сил: +35 стамины');
+      }
+
+      room.dirtySnapshot = true;
+      broadcastSnapshot(io, room);
     });
 
     socket.on('player:interact', () => {

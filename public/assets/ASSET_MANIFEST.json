@@ -21,13 +21,16 @@
     },
     "tileset_town_expanded.png": {
       "size": [
-        1024,
-        1024
+        640,
+        640
       ],
       "grid": {
         "rows": 10,
         "cols": 10
-      }
+      },
+      "tile_size": 64,
+      "seamless": true,
+      "note": "Zero-gutter gapless 64x64 tiles (rows 0-4 seamless terrain/floors, rows 5-9 transparent-bg doors/windows/props)"
     },
     "sprites_survivors_pack1.png": {
       "size": [

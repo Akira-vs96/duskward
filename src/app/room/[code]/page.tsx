@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import {
   Volume2,
@@ -15,6 +15,11 @@ import {
   Wrench,
   LogOut,
   Eye,
+  HelpCircle,
+  Gamepad2,
+  MessageSquare,
+  RotateCw,
+  X,
 } from 'lucide-react';
 import {
   getOrCreateSessionToken,
@@ -25,6 +30,12 @@ import {
 import { isAudioMuted, playSfx, setAudioMuted } from '@/lib/audio';
 import { getItem, getItemIconUrl } from '@/game/items';
 import { getProfession } from '@/game/professions';
+import {
+  BUILDING_LIST,
+  FARWAY_TREE,
+  GENERATOR_POS,
+  RADIO_TOWER_POS,
+} from '@/game/mapTown';
 import type {
   ChatMessage,
   DeltaPacket,
@@ -36,6 +47,8 @@ import { GameCanvas } from '@/components/GameCanvas';
 import { ChatPanel } from '@/components/ChatPanel';
 import { CouncilModal } from '@/components/CouncilModal';
 import { MobileControls } from '@/components/MobileControls';
+
+type TouchMode = 'auto' | 'on' | 'off';
 
 const PHASE_NAMES: Record<string, string> = {
   LOBBY: 'Лобби',
@@ -59,22 +72,51 @@ export default function RoomPage() {
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [dossierOpen, setDossierOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [touchMode, setTouchMode] = useState<TouchMode>('auto');
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [isPortrait, setIsPortrait] = useState(false);
+  const [dismissRotateBanner, setDismissRotateBanner] = useState(false);
+  const [sprinting, setSprinting] = useState(false);
+
   const deltaRef = useRef<DeltaPacket | null>(null);
+  const aimAngleRef = useRef<number>(0);
   const keysRef = useRef<Set<string>>(new Set());
+  const moveVecRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const sprintRef = useRef(false);
   const lastPhaseRef = useRef<string>('LOBBY');
+  const stateRef = useRef<RoomStateSnapshot | null>(null);
+  stateRef.current = state;
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 500);
+    const id = setInterval(() => setNowMs(Date.now()), 250);
     return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const detect = () => {
+      const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const touch = coarse || navigator.maxTouchPoints > 0;
+      setIsTouchDevice(touch);
+      setIsPortrait(window.innerHeight > window.innerWidth);
+    };
+    detect();
+    window.addEventListener('resize', detect);
+    window.addEventListener('orientationchange', detect);
+    return () => {
+      window.removeEventListener('resize', detect);
+      window.removeEventListener('orientationchange', detect);
+    };
   }, []);
 
   const showToast = useCallback((text: string) => {
     setToast(text);
     setTimeout(() => {
       setToast((curr) => (curr === text ? null : curr));
-    }, 3200);
+    }, 3000);
   }, []);
 
   useEffect(() => {
@@ -140,11 +182,54 @@ export default function RoomPage() {
     };
   }, [code, showToast]);
 
-  // Keyboard movement (WASD + Arrows + E interact)
-  useEffect(() => {
-    const socket = getSocket();
+  const emitInputNow = useCallback((dx: number, dy: number, sprint: boolean) => {
+    moveVecRef.current = { dx, dy };
+    sprintRef.current = sprint;
+    getSocket().emit('player:input', { dx, dy, sprint });
+  }, []);
 
-    const emitInput = () => {
+  const handleToggleFlashlight = useCallback(() => {
+    getSocket().emit('player:toggle_flashlight');
+    playSfx('click');
+  }, []);
+
+  const handleInteract = useCallback(() => {
+    getSocket().emit('player:interact');
+    playSfx('repair');
+  }, []);
+
+  const handleAbility = useCallback(() => {
+    getSocket().emit('player:ability');
+    playSfx('click');
+  }, []);
+
+  const handleUseItem = useCallback((itemId: string) => {
+    getSocket().emit('player:use_item', { itemId });
+    playSfx('click');
+  }, []);
+
+  const handleMobileMove = useCallback(
+    (dx: number, dy: number) => {
+      emitInputNow(dx, dy, sprintRef.current);
+    },
+    [emitInputNow]
+  );
+
+  const handleAim = useCallback((angle: number) => {
+    aimAngleRef.current = angle;
+  }, []);
+
+  const handleSprintChange = useCallback(
+    (active: boolean) => {
+      setSprinting(active);
+      emitInputNow(moveVecRef.current.dx, moveVecRef.current.dy, active);
+    },
+    [emitInputNow]
+  );
+
+  // Unified PC keyboard controls
+  useEffect(() => {
+    const emitFromKeys = () => {
       const k = keysRef.current;
       let dx = 0;
       let dy = 0;
@@ -152,45 +237,82 @@ export default function RoomPage() {
       if (k.has('KeyD') || k.has('ArrowRight')) dx += 1;
       if (k.has('KeyW') || k.has('ArrowUp')) dy -= 1;
       if (k.has('KeyS') || k.has('ArrowDown')) dy += 1;
-      socket.emit('player:input', { dx, dy });
+      const sprint = k.has('ShiftLeft') || k.has('ShiftRight');
+      setSprinting(sprint);
+      emitInputNow(dx, dy, sprint);
+      if (dx !== 0 || dy !== 0) {
+        aimAngleRef.current = Math.atan2(dy, dx);
+      }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.code === 'KeyE') {
-        socket.emit('player:interact');
-        playSfx('repair');
+
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        setDossierOpen((v) => !v);
         return;
       }
-      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      if (e.code === 'Enter') {
+        e.preventDefault();
+        setChatDrawerOpen(true);
+        setTimeout(() => {
+          const inp = document.querySelector<HTMLInputElement>('input[type="text"], input:not([type])');
+          inp?.focus();
+        }, 40);
+        return;
+      }
+      if (e.code === 'KeyE') {
+        handleInteract();
+        return;
+      }
+      if (e.code === 'KeyF') {
+        handleToggleFlashlight();
+        return;
+      }
+      if (e.code === 'KeyQ' || e.code === 'Space') {
+        e.preventDefault();
+        handleAbility();
+        return;
+      }
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].includes(e.code)) {
+        const slotIdx = Number(e.code.slice(5)) - 1;
+        const itemId = stateRef.current?.self?.inventory[slotIdx];
+        if (itemId) handleUseItem(itemId);
+        return;
+      }
+      if (
+        ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(
+          e.code
+        )
+      ) {
         keysRef.current.add(e.code);
-        emitInput();
+        emitFromKeys();
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (keysRef.current.delete(e.code)) {
-        emitInput();
+        emitFromKeys();
       }
+    };
+
+    const onBlur = () => {
+      keysRef.current.clear();
+      setSprinting(false);
+      emitInputNow(0, 0, false);
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
-  }, []);
-
-  const handleMobileMove = useCallback((dx: number, dy: number) => {
-    getSocket().emit('player:input', { dx, dy });
-  }, []);
-
-  const handleInteract = useCallback(() => {
-    getSocket().emit('player:interact');
-    playSfx('click');
-  }, []);
+  }, [emitInputNow, handleAbility, handleInteract, handleToggleFlashlight, handleUseItem]);
 
   const toggleMute = () => {
     const next = !isAudioMuted();
@@ -198,11 +320,37 @@ export default function RoomPage() {
     setMuted(next);
   };
 
+  const cycleTouchMode = () => {
+    setTouchMode((m) => (m === 'auto' ? 'on' : m === 'on' ? 'off' : 'auto'));
+  };
+
   const copyCode = () => {
     navigator.clipboard?.writeText(code).catch(() => undefined);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
+
+  // Dynamic primary action label for touch button
+  const actionLabel = useMemo(() => {
+    if (!state?.self) return 'Действие';
+    const me = state.players.find((p) => p.id === state.self?.id);
+    if (!me) return 'Действие';
+    if (state.lootNodes.some((n) => Math.hypot(n.x - me.x, n.y - me.y) <= 84)) return 'Взять';
+    if (Math.hypot(me.x - GENERATOR_POS.x, me.y - GENERATOR_POS.y) <= 115) return 'Чинить';
+    if (Math.hypot(me.x - RADIO_TOWER_POS.x, me.y - RADIO_TOWER_POS.y) <= 115) return 'Вышка';
+    if (state.farwayTreeOpen && Math.hypot(me.x - FARWAY_TREE.x, me.y - FARWAY_TREE.y) <= 105) return 'Дерево';
+    const nearDoor = BUILDING_LIST.find((b) =>
+      b.doors.some((d) => Math.hypot(d.x + d.w / 2 - me.x, d.y + d.h / 2 - me.y) <= 84)
+    );
+    if (nearDoor) {
+      const bs = state.buildings.find((b) => b.id === nearDoor.id);
+      return bs?.doorOpen ? 'Закрыть' : 'Открыть';
+    }
+    if (BUILDING_LIST.some((b) => Math.hypot(b.talismanPos.x - me.x, b.talismanPos.y - me.y) <= 90)) {
+      return 'Талисман';
+    }
+    return 'Действие';
+  }, [state]);
 
   if (error) {
     return (
@@ -237,6 +385,12 @@ export default function RoomPage() {
     state.phase === 'COUNCIL_NOMINATE' ||
     state.phase === 'COUNCIL_DEFEND' ||
     state.phase === 'COUNCIL_VOTE';
+
+  const touchVisible = touchMode === 'on' || (touchMode === 'auto' && isTouchDevice);
+  const cooldownMs = state.self ? Math.max(0, state.self.abilityCooldownUntil - nowMs) : 0;
+  const cooldownSec = Math.ceil(cooldownMs / 1000);
+  const cooldownPct = Math.min(1, cooldownMs / 15_000);
+  const touchModeLabel = touchMode === 'auto' ? 'Авто' : touchMode === 'on' ? 'Вкл' : 'Выкл';
 
   // LOBBY VIEW
   if (state.phase === 'LOBBY') {
@@ -294,9 +448,7 @@ export default function RoomPage() {
                       getSocket().emit('lobby:update_settings', { preset: id as RoomSizePreset })
                     }
                     className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                      state.settings.preset === id
-                        ? 'btn-amber'
-                        : 'btn-ghost text-slate-300'
+                      state.settings.preset === id ? 'btn-amber' : 'btn-ghost text-slate-300'
                     }`}
                   >
                     {label}
@@ -394,60 +546,93 @@ export default function RoomPage() {
     );
   }
 
-  // ACTIVE GAME VIEW
+  // ACTIVE GAME VIEW (100dvw x 100dvh, touch-action: none, landscape-friendly)
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#0b0c10]">
-      {/* Canvas full viewport */}
-      <GameCanvas state={state} deltaRef={deltaRef} onInteract={handleInteract} />
+    <div className="game-viewport relative bg-[#0b0c10]">
+      <GameCanvas
+        state={state}
+        deltaRef={deltaRef}
+        aimAngleRef={aimAngleRef}
+        onInteract={handleInteract}
+        onToggleFlashlight={handleToggleFlashlight}
+      />
 
-      {/* Top HUD Bar */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 p-2 md:p-3">
-        <div className="pointer-events-auto panel-dusk flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs">
-          <span className="font-mono font-black tracking-wider text-amber-300">DUSKWARD</span>
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-semibold text-slate-100">
-            Д{state.day} • {PHASE_NAMES[state.phase] || state.phase}
+      {/* Compact single-row Top HUD Bar (safe on 844x390 landscape phone) */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-1.5 px-2 py-1.5">
+        <div className="pointer-events-auto panel-dusk flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px]">
+          <span className="hidden font-mono font-black tracking-wider text-amber-300 sm:inline">DUSKWARD</span>
+          <span className="whitespace-nowrap rounded bg-slate-800 px-1.5 py-0.5 font-semibold text-slate-100">
+            Д{state.day}•{PHASE_NAMES[state.phase] || state.phase}
           </span>
           {secondsLeft > 0 && (
-            <span className="rounded bg-amber-600/30 px-1.5 py-0.5 font-mono text-amber-200">
+            <span className="whitespace-nowrap rounded bg-amber-600/30 px-1.5 py-0.5 font-mono text-amber-200">
               {secondsLeft}с
             </span>
           )}
-          <span className="hidden items-center gap-1 text-amber-300 sm:flex">
-            <Wrench className="h-3 w-3" /> Г:{state.generatorProgress}%
+          <span className="flex items-center gap-0.5 whitespace-nowrap text-amber-300">
+            <Wrench className="h-3 w-3" /> {state.generatorProgress}%
           </span>
-          <span className="hidden items-center gap-1 text-sky-300 sm:flex">
-            <Radio className="h-3 w-3" /> SOS:{state.radioProgress}%
+          <span className="flex items-center gap-0.5 whitespace-nowrap text-sky-300">
+            <Radio className="h-3 w-3" /> {state.radioProgress}%
           </span>
-          {state.nightAnomaly && state.phase === 'NIGHT' && (
-            <span className="rounded bg-purple-900/70 px-1.5 py-0.5 text-[10px] text-purple-200">
-              {state.nightAnomaly.name}
-            </span>
-          )}
           {!state.self && (
-            <span className="flex items-center gap-1 rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-100">
-              <Eye className="h-3 w-3" /> Наблюдатель
+            <span className="hidden items-center gap-1 rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] sm:flex">
+              <Eye className="h-3 w-3" /> Зритель
             </span>
           )}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5 pr-0 md:pr-40">
+        <div className="pointer-events-auto flex items-center gap-1">
           {isHost && state.phase !== 'ENDED' && (
             <button
               type="button"
               onClick={() => getSocket().emit('host:next_phase')}
-              className="btn-ghost flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px]"
+              className="btn-ghost flex items-center gap-1 rounded-lg px-2 py-1 text-[11px]"
               title="Следующая фаза"
             >
-              <SkipForward className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Фаза</span>
+              <SkipForward className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Фаза</span>
             </button>
           )}
           <button
             type="button"
+            onClick={() => setChatDrawerOpen((v) => !v)}
+            className={`btn-ghost flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] ${
+              touchVisible ? 'flex' : 'md:hidden'
+            }`}
+            title="Чат"
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-sky-300" />
+            <span className="hidden sm:inline">Чат</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setDossierOpen(true)}
-            className="btn-ghost flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px]"
+            className="btn-ghost flex items-center gap-1 rounded-lg px-2 py-1 text-[11px]"
+            title="Досье (Tab)"
           >
             <ClipboardList className="h-3.5 w-3.5 text-amber-300" />
-            <span className="hidden sm:inline">Досье ({state.players.length})</span>
+            <span className="hidden sm:inline">Досье</span>
+          </button>
+          <button
+            type="button"
+            onClick={cycleTouchMode}
+            className={`btn-ghost flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] ${
+              touchVisible ? 'border-amber-400/60 text-amber-200' : ''
+            }`}
+            title="Сенсорные кнопки: Авто / Вкл / Выкл"
+          >
+            <Gamepad2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{touchModeLabel}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            className="btn-ghost rounded-lg p-1.5 text-amber-200"
+            title="Управление (?)"
+            aria-label="Справка по управлению"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -455,88 +640,191 @@ export default function RoomPage() {
             className="btn-ghost rounded-lg p-1.5"
             aria-label="Звук"
           >
-            {muted ? <VolumeX className="h-4 w-4 text-slate-400" /> : <Volume2 className="h-4 w-4 text-amber-300" />}
+            {muted ? <VolumeX className="h-3.5 w-3.5 text-slate-400" /> : <Volume2 className="h-3.5 w-3.5 text-amber-300" />}
           </button>
         </div>
       </header>
 
-      {/* Bottom-left: Role & Inventory + Chat (desktop) */}
-      <aside className="pointer-events-none fixed bottom-2 left-2 z-20 hidden w-80 flex-col gap-2 md:flex">
-        {state.self && selfProf && (
-          <div className="pointer-events-auto panel-dusk rounded-lg p-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-bold">
-                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: selfProf.color }} />
-                <span>{selfProf.name}</span>
-              </div>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                  state.self.faction === 'INFECTED'
-                    ? 'bg-red-900/70 text-red-200'
+      {/* Bottom-left: Desktop Role & Inventory + Chat (hidden when touch controls are active) */}
+      {!touchVisible && (
+        <aside className="pointer-events-none fixed bottom-2 left-2 z-20 hidden w-80 flex-col gap-2 md:flex">
+          {state.self && selfProf && (
+            <div className="pointer-events-auto panel-dusk rounded-lg p-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: selfProf.color }} />
+                  <span>{selfProf.name}</span>
+                </div>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    state.self.faction === 'INFECTED'
+                      ? 'bg-red-900/70 text-red-200'
+                      : state.self.faction === 'PARANOID'
+                      ? 'bg-purple-900/70 text-purple-200'
+                      : state.self.faction === 'WITNESS'
+                      ? 'bg-sky-900/70 text-sky-200'
+                      : 'bg-emerald-900/70 text-emerald-200'
+                  }`}
+                >
+                  {state.self.faction === 'INFECTED'
+                    ? 'ЗАРАЖЁННЫЙ'
                     : state.self.faction === 'PARANOID'
-                    ? 'bg-purple-900/70 text-purple-200'
+                    ? 'ПАРАНОИК'
                     : state.self.faction === 'WITNESS'
-                    ? 'bg-sky-900/70 text-sky-200'
-                    : 'bg-emerald-900/70 text-emerald-200'
-                }`}
-              >
-                {state.self.faction === 'INFECTED'
-                  ? 'ЗАРАЖЁННЫЙ'
-                  : state.self.faction === 'PARANOID'
-                  ? 'ПАРАНОИК'
-                  : state.self.faction === 'WITNESS'
-                  ? 'СВИДЕТЕЛЬ'
-                  : 'ВЫЖИВШИЙ'}
-              </span>
-            </div>
-            <div className="mt-1 text-[10px] text-slate-400">{selfProf.shortAbility}</div>
-            {state.self.witnessClue && (
-              <div className="mt-1 rounded bg-sky-950/60 px-2 py-1 text-[10px] text-sky-200">
-                Наводка Свидетеля: среди «{state.self.witnessClue.names[0]}» и «{state.self.witnessClue.names[1]}» есть Заражённый.
+                    ? 'СВИДЕТЕЛЬ'
+                    : 'ВЫЖИВШИЙ'}
+                </span>
               </div>
-            )}
-            <div className="mt-2 flex items-center gap-1.5">
-              {state.self.inventory.map((itemId, idx) => {
-                const it = getItem(itemId);
-                return (
-                  <button
-                    key={`${itemId}_${idx}`}
-                    type="button"
-                    onClick={() => getSocket().emit('player:use_item', { itemId })}
-                    title={`${it.name} — ${it.shortDesc}`}
-                    className="flex h-10 w-10 items-center justify-center rounded border border-slate-600/70 bg-slate-950/90 hover:border-amber-400"
-                  >
-                    <img
-                      src={getItemIconUrl(itemId)}
-                      alt={it.name}
-                      className="pixelated h-8 w-8 object-contain"
-                    />
-                  </button>
-                );
-              })}
-              <span className="ml-auto text-[10px] text-slate-400">
-                WASD / E
-              </span>
+              <div className="mt-1 text-[10px] text-slate-400">{selfProf.shortAbility}</div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full bg-gradient-to-r from-amber-500 to-emerald-400"
+                  style={{ width: `${Math.round((state.self.stamina / Math.max(1, state.self.maxStamina)) * 100)}%` }}
+                />
+              </div>
+              <div className="mt-2 flex items-center gap-1.5">
+                {state.self.inventory.map((itemId, idx) => {
+                  const it = getItem(itemId);
+                  return (
+                    <button
+                      key={`${itemId}_${idx}`}
+                      type="button"
+                      onClick={() => handleUseItem(itemId)}
+                      title={`${idx + 1}: ${it.name} — ${it.shortDesc}`}
+                      className="relative flex h-10 w-10 items-center justify-center rounded border border-slate-600/70 bg-slate-950/90 hover:border-amber-400"
+                    >
+                      <img
+                        src={getItemIconUrl(itemId)}
+                        alt={it.name}
+                        className="pixelated h-8 w-8 object-contain"
+                      />
+                      <span className="absolute -top-1 -left-1 rounded bg-slate-950 px-1 text-[9px] text-slate-400">
+                        {idx + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+                <span className="ml-auto text-[10px] text-slate-400">
+                  {cooldownSec > 0 ? `Q: ${cooldownSec}с` : 'E • F • Q'}
+                </span>
+              </div>
+            </div>
+          )}
+          <div className="pointer-events-auto">
+            <ChatPanel
+              messages={messages}
+              self={state.self}
+              onSend={(channel, text) => getSocket().emit('chat:send', { channel, text })}
+              onRadioChannelChange={(ch) => getSocket().emit('player:set_radio', { channel: ch })}
+            />
+          </div>
+        </aside>
+      )}
+
+      {/* Drawer Chat overlay when toggled on mobile/touch */}
+      {chatDrawerOpen && (
+        <div className="fixed inset-y-12 left-2 z-40 w-[300px] max-w-[92vw]">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setChatDrawerOpen(false)}
+              className="absolute top-1 right-1 z-50 rounded bg-slate-800 p-1 text-slate-200"
+              aria-label="Закрыть чат"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+            <ChatPanel
+              messages={messages}
+              self={state.self}
+              onSend={(channel, text) => getSocket().emit('chat:send', { channel, text })}
+              onRadioChannelChange={(ch) => getSocket().emit('player:set_radio', { channel: ch })}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Landscape Touch HUD */}
+      <MobileControls
+        visible={touchVisible && Boolean(state.self)}
+        actionLabel={actionLabel}
+        flashlightOn={Boolean(state.self?.flashlightOn)}
+        sprinting={sprinting}
+        stamina={state.self?.stamina ?? 0}
+        maxStamina={state.self?.maxStamina ?? 100}
+        cooldownPct={cooldownPct}
+        cooldownSec={cooldownSec}
+        inventory={state.self?.inventory ?? []}
+        onMove={handleMobileMove}
+        onAim={handleAim}
+        onInteract={handleInteract}
+        onAbility={handleAbility}
+        onToggleFlashlight={handleToggleFlashlight}
+        onSprint={handleSprintChange}
+        onUseItem={handleUseItem}
+      />
+
+      {/* Non-blocking portrait rotation hint for touch devices */}
+      {isTouchDevice && isPortrait && !dismissRotateBanner && (
+        <div className="fixed inset-x-3 top-14 z-50 flex items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-slate-950/92 px-3 py-2.5 text-xs shadow-2xl backdrop-blur">
+          <div className="flex items-center gap-2 text-amber-100">
+            <RotateCw className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>Поверните экран горизонтально для удобной игры</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissRotateBanner(true)}
+            className="btn-ghost shrink-0 rounded-lg px-2 py-1 text-[10px]"
+          >
+            Продолжить вертикально
+          </button>
+        </div>
+      )}
+
+      {/* Controls Cheat Sheet Modal (?) */}
+      {helpOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setHelpOpen(false)}
+        >
+          <div
+            className="panel-dusk w-full max-w-md rounded-xl border border-amber-500/40 p-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-bold text-amber-300">Управление Duskward</h2>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(false)}
+                className="btn-ghost rounded p-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <div className="font-bold text-slate-200">ПК (клавиатура и мышь)</div>
+                <p><kbd className="rounded bg-slate-800 px-1">WASD</kbd> / Стрелки — ходьба</p>
+                <p><kbd className="rounded bg-slate-800 px-1">Shift</kbd> — бег (стамина)</p>
+                <p><kbd className="rounded bg-slate-800 px-1">E</kbd> / ЛКМ — взаимодействие</p>
+                <p><kbd className="rounded bg-slate-800 px-1">F</kbd> / ПКМ — фонарь (на курсор)</p>
+                <p><kbd className="rounded bg-slate-800 px-1">Q</kbd> / <kbd className="rounded bg-slate-800 px-1">Space</kbd> — навык / саботаж</p>
+                <p><kbd className="rounded bg-slate-800 px-1">1–5</kbd> — слот инвентаря</p>
+                <p><kbd className="rounded bg-slate-800 px-1">Tab</kbd> — Досье «Бункера»</p>
+                <p><kbd className="rounded bg-slate-800 px-1">Enter</kbd> — открыть чат</p>
+              </div>
+              <div className="space-y-1.5">
+                <div className="font-bold text-slate-200">Телефон (Landscape)</div>
+                <p><b>Джойстик слева</b> — 360° движение и поворот луча фонаря</p>
+                <p><b>ДЕЙСТВИЕ</b> — дверь, лут, ремонт, Талисман</p>
+                <p><b>НАВЫК</b> — активная способность (к/д 15с)</p>
+                <p><b>Свет</b> — вкл/выкл фонарь</p>
+                <p><b>Бег</b> — удерживайте для ускорения</p>
+                <p><b>Кнопка с геймпадом</b> вверху — <i>Авто / Вкл / Выкл</i> сенсорного HUD</p>
+              </div>
             </div>
           </div>
-        )}
-        <div className="pointer-events-auto">
-          <ChatPanel
-            messages={messages}
-            self={state.self}
-            onSend={(channel, text) => getSocket().emit('chat:send', { channel, text })}
-            onRadioChannelChange={(ch) => getSocket().emit('player:set_radio', { channel: ch })}
-          />
         </div>
-      </aside>
-
-      {/* Mobile touch controls */}
-      <MobileControls
-        onMove={handleMobileMove}
-        onInteract={handleInteract}
-        onOpenDossier={() => setDossierOpen(true)}
-        onToggleFlashlight={() => getSocket().emit('player:use_item', { itemId: 'flashlight' })}
-      />
+      )}
 
       {/* Council / Dossier modal */}
       {(isCouncil || dossierOpen) && (
@@ -594,7 +882,7 @@ export default function RoomPage() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-amber-500/50 bg-slate-950/95 px-4 py-2 text-xs text-amber-200 shadow-xl md:bottom-5">
+        <div className="pointer-events-none fixed top-12 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-amber-500/50 bg-slate-950/95 px-3 py-1.5 text-[11px] text-amber-200 shadow-xl">
           {toast}
         </div>
       )}

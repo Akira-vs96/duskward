@@ -20,7 +20,9 @@ import type { DeltaPacket, RoomStateSnapshot } from '@/game/types';
 interface GameCanvasProps {
   state: RoomStateSnapshot;
   deltaRef: React.MutableRefObject<DeltaPacket | null>;
+  aimAngleRef: React.MutableRefObject<number>;
   onInteract: () => void;
+  onToggleFlashlight: () => void;
 }
 
 interface SmoothPos {
@@ -36,12 +38,14 @@ const SPRITE_PACK_SRC: Record<number, string> = {
   3: '/assets/sprites_survivors_pack3.png',
 };
 
-// Map each TileKind to a [row, col] cell in tileset_town_expanded.png (10x10 grid, 1024x1024)
+// Zero-gutter 640x640 tileset (10x10 grid, strictly 64x64 per tile)
+const TILE_PX = 64;
+
 const TILE_CELL: Record<TileKind, [number, number]> = {
   grass: [0, 0],
   grass_alt: [0, 1],
-  dirt: [0, 5],
-  road: [1, 2],
+  dirt: [0, 4],
+  road: [1, 3],
   plaza: [1, 8],
   wood_floor: [2, 0],
   checker_floor: [3, 0],
@@ -65,35 +69,6 @@ const TILE_CELL: Record<TileKind, [number, number]> = {
   radio_tower: [7, 5],
 };
 
-// Crisp fallback colors used while tileset loads or underneath transparent props
-const TILE_BG_COLOR: Record<TileKind, string> = {
-  grass: '#2d3f26',
-  grass_alt: '#263720',
-  dirt: '#5b4631',
-  road: '#343a42',
-  plaza: '#5b5d5e',
-  wood_floor: '#5a3d28',
-  checker_floor: '#d4cdc0',
-  clinic_floor: '#7f9b98',
-  concrete_floor: '#4c5258',
-  wall_brick: '#6d3528',
-  wall_stone: '#66635c',
-  window_glass: '#304355',
-  window_boarded: '#6e5235',
-  door_open: '#181c22',
-  jail_bars: '#2b3038',
-  fence: '#2d3f26',
-  tree_pine: '#21301b',
-  tree_leaf: '#263720',
-  farway_tree: '#4a3827',
-  bunk_bed: '#5a3d28',
-  hospital_bed: '#7f9b98',
-  counter: '#5a3d28',
-  crate: '#4c5258',
-  generator: '#4c5258',
-  radio_tower: '#2d3f26',
-};
-
 const PROP_TILES = new Set<TileKind>([
   'bunk_bed',
   'hospital_bed',
@@ -108,25 +83,30 @@ const PROP_TILES = new Set<TileKind>([
   'farway_tree',
 ]);
 
-function drawTilesetCell(
+function drawCell(
   octx: CanvasRenderingContext2D,
   tileset: HTMLImageElement,
-  kind: TileKind,
+  row: number,
+  col: number,
   dx: number,
   dy: number
 ) {
-  const [row, col] = TILE_CELL[kind];
-  // Exact pixel bounds measured from tileset_town_expanded.png (1024x1024, 10x10):
-  // cells start at ~18px with ~100.4px stride and ~84px inner art (trim 2px safety margin).
-  const scale = tileset.naturalWidth / 1024;
-  const sx = Math.round((18 + col * 100.4 + 2) * scale);
-  const sy = Math.round((18 + row * 100.4 + 2) * scale);
-  const sw = Math.round(80 * scale);
-  const sh = Math.round(80 * scale);
-  octx.drawImage(tileset, sx, sy, sw, sh, dx, dy, TILE_SIZE, TILE_SIZE);
+  const sx = col * TILE_PX;
+  const sy = row * TILE_PX;
+  octx.drawImage(
+    tileset,
+    sx,
+    sy,
+    TILE_PX,
+    TILE_PX,
+    Math.floor(dx),
+    Math.floor(dy),
+    TILE_SIZE,
+    TILE_SIZE
+  );
 }
 
-function getNeighborFloor(tx: number, ty: number): TileKind {
+function getNeighborFloorCell(tx: number, ty: number): [number, number] {
   const offsets: Array<[number, number]> = [
     [-1, 0],
     [1, 0],
@@ -137,11 +117,16 @@ function getNeighborFloor(tx: number, ty: number): TileKind {
     const row = TILE_GRID[ty + oy];
     if (!row) continue;
     const t = row[tx + ox];
-    if (t === 'wood_floor' || t === 'checker_floor' || t === 'clinic_floor' || t === 'concrete_floor') {
-      return t;
-    }
+    if (t === 'wood_floor') return [2, (tx + ty) & 1];
+    if (t === 'checker_floor') return TILE_CELL.checker_floor;
+    if (t === 'clinic_floor') return TILE_CELL.clinic_floor;
+    if (t === 'concrete_floor') return TILE_CELL.concrete_floor;
   }
-  return 'wood_floor';
+  return [2, (tx + ty) & 1];
+}
+
+function isHorizontalRoad(ty: number): boolean {
+  return ty === 7 || ty === 8 || ty === 41 || ty === 42 || ty === 66 || ty === 67;
 }
 
 function renderTilemapToOffscreen(tileset: HTMLImageElement): HTMLCanvasElement {
@@ -158,45 +143,56 @@ function renderTilemapToOffscreen(tileset: HTMLImageElement): HTMLCanvasElement 
       const kind = TILE_GRID[ty][tx];
       const dx = tx * TILE_SIZE;
       const dy = ty * TILE_SIZE;
+      const v = (tx * 31 + ty * 17) & 3;
 
-      // Always paint clean background color first (prevents gaps on prop tiles)
-      octx.fillStyle = TILE_BG_COLOR[kind] || '#263720';
-      octx.fillRect(dx, dy, TILE_SIZE, TILE_SIZE);
+      if (kind === 'grass' || kind === 'grass_alt') {
+        drawCell(octx, tileset, 0, v, dx, dy);
+        continue;
+      }
+      if (kind === 'dirt') {
+        drawCell(octx, tileset, 0, 4 + v, dx, dy);
+        continue;
+      }
+      if (kind === 'wood_floor') {
+        drawCell(octx, tileset, 2, (tx + ty) & 1, dx, dy);
+        continue;
+      }
+      if (kind === 'road') {
+        drawCell(octx, tileset, 1, isHorizontalRoad(ty) ? 3 : 2, dx, dy);
+        continue;
+      }
 
       if (PROP_TILES.has(kind)) {
-        // Draw matching grass/dirt/building floor underneath props
-        const under: TileKind =
-          kind === 'tree_pine' || kind === 'tree_leaf' || kind === 'fence' || kind === 'radio_tower'
-            ? 'grass'
-            : kind === 'farway_tree'
-            ? 'dirt'
-            : getNeighborFloor(tx, ty);
-        drawTilesetCell(octx, tileset, under, dx, dy);
-      }
-
-      drawTilesetCell(octx, tileset, kind, dx, dy);
-
-      // Subtle visual accent for brick/stone walls and highway center line
-      if (kind === 'wall_brick' || kind === 'wall_stone') {
-        octx.fillStyle = 'rgba(0,0,0,0.12)';
-        octx.fillRect(dx, dy + TILE_SIZE - 3, TILE_SIZE, 3);
-      } else if (kind === 'road') {
-        if (tx % 2 === 0 && (ty === 7 || ty === 41 || ty === 66)) {
-          octx.fillStyle = 'rgba(234, 179, 8, 0.55)';
-          octx.fillRect(dx + 6, dy + TILE_SIZE - 2, TILE_SIZE - 12, 2);
+        if (kind === 'tree_pine' || kind === 'tree_leaf' || kind === 'fence' || kind === 'radio_tower') {
+          drawCell(octx, tileset, 0, v, dx, dy);
+        } else if (kind === 'farway_tree') {
+          drawCell(octx, tileset, 0, 4 + v, dx, dy);
+        } else {
+          const [fr, fc] = getNeighborFloorCell(tx, ty);
+          drawCell(octx, tileset, fr, fc, dx, dy);
         }
       }
+
+      const [r, c] = TILE_CELL[kind];
+      drawCell(octx, tileset, r, c, dx, dy);
     }
   }
 
   return off;
 }
 
-export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
+export function GameCanvas({
+  state,
+  deltaRef,
+  aimAngleRef,
+  onInteract,
+  onToggleFlashlight,
+}: GameCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<RoomStateSnapshot>(state);
   const smoothPlayersRef = useRef<Map<number, SmoothPos>>(new Map());
   const smoothEntitiesRef = useRef<Map<number, { x: number; y: number; flags: number }>>(new Map());
+  const camScreenRef = useRef<{ playerSx: number; playerSy: number }>({ playerSx: 500, playerSy: 300 });
   const assetsRef = useRef<{
     mapOffscreen?: HTMLCanvasElement;
     packs: Record<number, HTMLImageElement>;
@@ -207,7 +203,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
 
   stateRef.current = state;
 
-  // Preload tileset, 3 survivor packs (512x768), entity spritesheet (768x384) once
+  // Preload seamless 640x640 tileset, 3 survivor packs (512x768), entity sheet (768x384)
   useEffect(() => {
     const tileset = new Image();
     tileset.src = '/assets/tileset_town_expanded.png';
@@ -305,14 +301,20 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       camX += (targetX - camX) * 0.14;
       camY += (targetY - camY) * 0.14;
 
-      // Clamp camera cleanly within world bounds
       const halfW = viewW / 2;
       const halfH = viewH / 2;
-      const clampedCamX = WORLD_WIDTH > viewW ? Math.max(halfW, Math.min(WORLD_WIDTH - halfW, camX)) : WORLD_WIDTH / 2;
-      const clampedCamY = WORLD_HEIGHT > viewH ? Math.max(halfH, Math.min(WORLD_HEIGHT - halfH, camY)) : WORLD_HEIGHT / 2;
+      const clampedCamX =
+        WORLD_WIDTH > viewW ? Math.max(halfW, Math.min(WORLD_WIDTH - halfW, camX)) : WORLD_WIDTH / 2;
+      const clampedCamY =
+        WORLD_HEIGHT > viewH ? Math.max(halfH, Math.min(WORLD_HEIGHT - halfH, camY)) : WORLD_HEIGHT / 2;
 
-      const offsetX = Math.round(halfW - clampedCamX);
-      const offsetY = Math.round(halfH - clampedCamY);
+      const offsetX = Math.floor(halfW - clampedCamX);
+      const offsetY = Math.floor(halfH - clampedCamY);
+
+      camScreenRef.current = {
+        playerSx: targetX + offsetX,
+        playerSy: targetY + offsetY - 18,
+      };
 
       ctx.imageSmoothingEnabled = false;
       ctx.fillStyle = '#090b0f';
@@ -321,7 +323,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       ctx.save();
       ctx.translate(offsetX, offsetY);
 
-      // Draw cached offscreen 100x75 tilemap (only visible region for speed)
+      // Draw cached offscreen seamless 100x75 tilemap
       if (assetsRef.current.mapOffscreen) {
         const sx = Math.max(0, Math.floor(clampedCamX - halfW));
         const sy = Math.max(0, Math.floor(clampedCamY - halfH));
@@ -331,7 +333,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
           ctx.drawImage(assetsRef.current.mapOffscreen, sx, sy, sw, sh, sx, sy, sw, sh);
         }
       } else {
-        ctx.fillStyle = '#18201c';
+        ctx.fillStyle = '#24341e';
         ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
       }
 
@@ -368,7 +370,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
 
         // Door state indicator for EVERY doorway (supports 3 doors in Motel)
         for (const d of bdef.doors) {
-          ctx.fillStyle = bstate.doorOpen ? 'rgba(52, 211, 153, 0.6)' : 'rgba(220, 38, 38, 0.85)';
+          ctx.fillStyle = bstate.doorOpen ? 'rgba(52, 211, 153, 0.55)' : 'rgba(220, 38, 38, 0.82)';
           ctx.fillRect(d.x + 4, d.y + 4, d.w - 8, d.h - 8);
           ctx.strokeStyle = bstate.doorOpen ? '#065f46' : '#7f1d1d';
           ctx.lineWidth = 1.5;
@@ -443,7 +445,7 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
 
         const iconImg = assetsRef.current.icons[node.itemId];
         if (iconImg && iconImg.complete && iconImg.naturalWidth > 0) {
-          ctx.drawImage(iconImg, node.x - 12, node.y - 12, 24, 24);
+          ctx.drawImage(iconImg, Math.floor(node.x - 12), Math.floor(node.y - 12), 24, 24);
         }
       }
 
@@ -501,8 +503,8 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
             row * 128,
             128,
             128,
-            px - drawSize / 2,
-            py - drawSize * (122 / 128) - bob,
+            Math.floor(px - drawSize / 2),
+            Math.floor(py - drawSize * (122 / 128) - bob),
             drawSize,
             drawSize
           );
@@ -564,8 +566,8 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
             row * 128,
             128,
             128,
-            ex - entSize / 2,
-            ey - entSize * (122 / 128),
+            Math.floor(ex - entSize / 2),
+            Math.floor(ey - entSize * (122 / 128)),
             entSize,
             entSize
           );
@@ -578,8 +580,8 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
               2 * 128,
               128,
               128,
-              ex - gSize / 2,
-              ey - gSize * (122 / 128),
+              Math.floor(ex - gSize / 2),
+              Math.floor(ey - gSize * (122 / 128)),
               gSize,
               gSize
             );
@@ -630,19 +632,31 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
 
       ctx.restore();
 
-      // Night lighting overlay & flashlight cone
-      if (st.phase === 'NIGHT') {
+      // Night lighting overlay
+      const isNight = st.phase === 'NIGHT';
+      if (isNight) {
         const isGlitch = st.nightAnomaly?.id === 'GENERATOR_GLITCH' && Math.random() < 0.08;
-        ctx.fillStyle = isGlitch ? 'rgba(2, 4, 10, 0.72)' : 'rgba(5, 8, 18, 0.48)';
+        ctx.fillStyle = isGlitch ? 'rgba(2, 4, 10, 0.72)' : 'rgba(5, 8, 18, 0.5)';
         ctx.fillRect(0, 0, viewW, viewH);
+      }
 
-        if (selfPub?.flashlightOn) {
-          const grad = ctx.createRadialGradient(viewW / 2, viewH / 2, 20, viewW / 2, viewH / 2, 260);
-          grad.addColorStop(0, 'rgba(255, 224, 150, 0.2)');
-          grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, viewW, viewH);
-        }
+      // Directional flashlight cone following mouse cursor (PC) or joystick angle (mobile)
+      if (selfPub && st.self?.flashlightOn) {
+        const { playerSx, playerSy } = camScreenRef.current;
+        const angle = aimAngleRef.current;
+        const range = isNight ? 280 : 150;
+        const spread = 0.42;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(playerSx, playerSy);
+        ctx.arc(playerSx, playerSy, range, angle - spread, angle + spread);
+        ctx.closePath();
+        const grad = ctx.createRadialGradient(playerSx, playerSy, 8, playerSx, playerSy, range);
+        grad.addColorStop(0, isNight ? 'rgba(255, 232, 165, 0.36)' : 'rgba(255, 238, 185, 0.14)');
+        grad.addColorStop(1, 'rgba(255, 232, 165, 0)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
       }
 
       // Red whisper glitch vignette for infected
@@ -652,13 +666,13 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
         ctx.strokeRect(0, 0, viewW, viewH);
       }
 
-      // Mini-map top-right showing all 10 buildings, roads, Farway Tree, and all players
+      // Mini-map top-right (compact on landscape phone 844x390 so it never collides with buttons)
       if (viewW >= 340) {
-        const isMobile = viewW < 640;
-        const mmW = isMobile ? 112 : 168;
-        const mmH = isMobile ? 84 : 126;
-        const mmX = viewW - mmW - 10;
-        const mmY = isMobile ? 62 : 10;
+        const isCompact = viewH <= 440 || viewW < 900;
+        const mmW = isCompact ? 112 : 164;
+        const mmH = isCompact ? 84 : 122;
+        const mmX = viewW - mmW - 8;
+        const mmY = isCompact ? 46 : 48;
         ctx.fillStyle = 'rgba(11, 12, 16, 0.84)';
         ctx.fillRect(mmX, mmY, mmW, mmH);
         ctx.strokeStyle = 'rgba(143, 163, 184, 0.45)';
@@ -710,13 +724,28 @@ export function GameCanvas({ state, deltaRef, onInteract }: GameCanvasProps) {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
     };
-  }, [deltaRef]);
+  }, [deltaRef, aimAngleRef]);
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const { playerSx, playerSy } = camScreenRef.current;
+    aimAngleRef.current = Math.atan2(my - playerSy, mx - playerSx);
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    onToggleFlashlight();
+  };
 
   return (
     <canvas
       ref={canvasRef}
       onClick={onInteract}
-      className="pixelated block h-full w-full cursor-crosshair select-none"
+      onMouseMove={handleMouseMove}
+      onContextMenu={handleContextMenu}
+      className="pixelated block h-full w-full cursor-crosshair select-none touch-none"
     />
   );
 }

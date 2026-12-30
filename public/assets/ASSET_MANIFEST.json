@@ -1,0 +1,215 @@
+{
+  "game": "Duskward",
+  "edition": "Full Town 4-30 Players",
+  "repo": "duskward",
+  "style": "Authentic 16-bit SNES/GBA retro indie pixel art (flat shading, Bayer dithering, crisp 1px outlines)",
+  "assets": {
+    "map_town_full.png": {
+      "size": [
+        1344,
+        756
+      ],
+      "buildings": [
+        "colony_house",
+        "sheriff_station",
+        "diner",
+        "clinic",
+        "generator_depot_and_radio_tower",
+        "farway_tree"
+      ],
+      "role": "Primary 2D cutaway trapped forest town battlemap for 4-30 players"
+    },
+    "tileset_town_expanded.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "grid": {
+        "rows": 10,
+        "cols": 10
+      }
+    },
+    "sprites_survivors_pack1.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "transparent": true,
+      "grid": {
+        "rows": 6,
+        "cols": 4
+      },
+      "rows": [
+        "doctor",
+        "engineer",
+        "hunter",
+        "programmer",
+        "nurse",
+        "sheriff"
+      ],
+      "cols": [
+        "down",
+        "up",
+        "left",
+        "right"
+      ]
+    },
+    "sprites_survivors_pack2.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "transparent": true,
+      "grid": {
+        "rows": 6,
+        "cols": 4
+      },
+      "rows": [
+        "chef",
+        "electrician",
+        "firefighter",
+        "priest_psychologist",
+        "mechanic",
+        "botanist_scout"
+      ],
+      "cols": [
+        "down",
+        "up",
+        "left",
+        "right"
+      ]
+    },
+    "sprites_survivors_pack3.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "transparent": true,
+      "grid": {
+        "rows": 6,
+        "cols": 4
+      },
+      "rows": [
+        "guard",
+        "journalist",
+        "chemist",
+        "carpenter",
+        "locksmith",
+        "student"
+      ],
+      "cols": [
+        "down",
+        "up",
+        "left",
+        "right"
+      ]
+    },
+    "sprites_entities_expanded.png": {
+      "size": [
+        1344,
+        756
+      ],
+      "transparent": true,
+      "grid": {
+        "rows": 3,
+        "cols": 6
+      },
+      "rows": [
+        "smiling_townsfolk_entities",
+        "shadow_nightmare_forms",
+        "infected_glitch_overlays"
+      ]
+    },
+    "icons_items_pack1.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "grid": {
+        "rows": 4,
+        "cols": 4
+      },
+      "icons": [
+        "talisman_active",
+        "talisman_broken",
+        "flashlight",
+        "food_ration",
+        "fuel_can",
+        "gear_part",
+        "radio_tube",
+        "medkit",
+        "barricade_planks",
+        "padlock_key",
+        "clue_note",
+        "walkie_talkie",
+        "oil_lantern",
+        "bunk_bed",
+        "magnifying_glass",
+        "skull_danger"
+      ]
+    },
+    "icons_items_pack2.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "grid": {
+        "rows": 4,
+        "cols": 4
+      },
+      "icons": [
+        "crowbar",
+        "signal_flare",
+        "battery_pack",
+        "bandage_roll",
+        "antidote_syringe",
+        "bear_trap",
+        "broken_compass",
+        "master_keyring",
+        "blueprint_scroll",
+        "rope_coil",
+        "binoculars",
+        "wire_cutters",
+        "lighter",
+        "thermos_coffee",
+        "handcuffs",
+        "torn_map"
+      ]
+    },
+    "icons/*.png": {
+      "count": 32,
+      "transparent": true,
+      "size": [
+        256,
+        256
+      ]
+    },
+    "hero_cover.png": {
+      "size": [
+        1344,
+        756
+      ],
+      "role": "Landing page hero background art"
+    },
+    "og-cover.jpg": {
+      "size": [
+        1200,
+        630
+      ],
+      "role": "Open Graph social preview (<300KB)"
+    },
+    "favicon.png": {
+      "size": [
+        64,
+        64
+      ],
+      "transparent": true
+    },
+    "apple-touch-icon.png": {
+      "size": [
+        180,
+        180
+      ]
+    }
+  }
+}

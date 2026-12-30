@@ -1,0 +1,70 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Room {
+  id          String       @id @default(cuid())
+  code        String       @unique
+  preset      String       @default("full")
+  maxPlayers  Int          @default(24)
+  fastMode    Boolean      @default(false)
+  neutralsOn  Boolean      @default(true)
+  phase       String       @default("LOBBY")
+  day         Int          @default(1)
+  hostToken   String
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  finishedAt  DateTime?
+  players     RoomPlayer[]
+  logs        MatchLog[]
+
+  @@index([phase, updatedAt])
+}
+
+model RoomPlayer {
+  id           String   @id @default(cuid())
+  roomId       String
+  room         Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  sessionToken String
+  name         String
+  isBot        Boolean  @default(false)
+  faction      String   @default("SURVIVOR")
+  professionId String
+  status       String   @default("ALIVE")
+  joinedAt     DateTime @default(now())
+
+  @@unique([roomId, sessionToken])
+  @@index([roomId])
+}
+
+model MatchLog {
+  id        String   @id @default(cuid())
+  roomId    String
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  day       Int
+  phase     String
+  kind      String
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([roomId, createdAt])
+}
+
+model MatchHistory {
+  id          String   @id @default(cuid())
+  roomCode    String
+  preset      String
+  playerCount Int
+  botCount    Int
+  winner      String
+  daysPlayed  Int
+  genProgress Int
+  radioProg   Int
+  summary     String
+  createdAt   DateTime @default(now())
+}
